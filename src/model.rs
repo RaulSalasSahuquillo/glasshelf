@@ -507,6 +507,58 @@ impl Catalog {
         Catalog::from_dirs(&applications_dirs(), &ParseCtx::from_env())
     }
 
+    /// Cheap metadata fingerprint of the application `.desktop` and icon directories so the dock
+    /// automatically discovers newly installed `.deb` / Flatpak / Snap / user apps and icon changes
+    /// without needing a restart.
+    pub fn stamp() -> u64 {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+
+        let mut h = DefaultHasher::new();
+        let hash_meta = |p: &Path, h: &mut DefaultHasher| {
+            p.hash(h);
+            if let Ok(m) = fs::metadata(p) {
+                m.len().hash(h);
+                if let Ok(t) = m.modified() {
+                    t.hash(h);
+                }
+            }
+        };
+
+        for d in applications_dirs() {
+            hash_meta(&d, &mut h);
+        }
+        if let Some(home) = env_nonempty("HOME").map(PathBuf::from) {
+            let local_apps = home.join(".local/share/applications");
+            if let Ok(rd) = fs::read_dir(&local_apps) {
+                let mut paths: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|x| x.path())).collect();
+                paths.sort();
+                for p in paths {
+                    hash_meta(&p, &mut h);
+                }
+            }
+            for rel in [
+                ".local/share/icons/hicolor",
+                ".local/share/icons/hicolor/512x512/apps",
+                ".local/share/icons/hicolor/256x256/apps",
+                ".local/share/icons/hicolor/128x128/apps",
+                ".config/gtk-4.0/settings.ini",
+                ".config/gtk-3.0/settings.ini",
+            ] {
+                hash_meta(&home.join(rel), &mut h);
+            }
+        }
+        for sys in [
+            "/usr/share/icons/hicolor",
+            "/usr/share/icons/hicolor/512x512/apps",
+            "/usr/share/icons/hicolor/256x256/apps",
+            "/usr/share/icons/hicolor/128x128/apps",
+        ] {
+            hash_meta(Path::new(sys), &mut h);
+        }
+        h.finish()
+    }
+
     /// Scans `dirs` in priority order: the first file with a given id wins, and
     /// `Hidden=true` also shadows that id in later directories.
     pub fn from_dirs(dirs: &[PathBuf], ctx: &ParseCtx) -> Catalog {

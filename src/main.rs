@@ -231,6 +231,7 @@ struct App {
     filter: Option<Vec<String>>,
     // model
     catalog: model::Catalog,
+    catalog_stamp: u64,
     hypr: Option<model::Hypr>,
     parser: model::EventParser,
     pinned: model::Pinned,
@@ -394,6 +395,7 @@ fn main() -> Result<()> {
         view_serial: 0,
         filter,
         catalog,
+        catalog_stamp: model::Catalog::stamp(),
         hypr,
         parser: model::EventParser::new(),
         pinned,
@@ -452,9 +454,13 @@ fn main() -> Result<()> {
         }
     }
 
-    // Reload pinned.json if another process changed it
+    // Reload pinned.json, settings.json and newly installed .desktop / icons if changed on disk
     loop_handle
         .insert_source(Timer::from_duration(Duration::from_secs(2)), |_, _, app: &mut App| {
+            let cstamp = model::Catalog::stamp();
+            if cstamp != app.catalog_stamp {
+                app.reload_catalog();
+            }
             if app.pinned.reload_if_changed() {
                 app.refresh();
             }
@@ -800,6 +806,25 @@ impl App {
             .map(model::recommended_entry)
             .collect();
         self.entries.extend(extra);
+    }
+
+    /// Rescans XDG `.desktop` entries and icon themes when applications or icons change on disk.
+    fn reload_catalog(&mut self) {
+        self.catalog_stamp = model::Catalog::stamp();
+        self.catalog = model::Catalog::load();
+        self.theme = raster::IconTheme::detect();
+        self.icons_stale = true;
+        if !self.labels.is_empty() {
+            if let Some(vi) = (0..self.views.len()).find(|&i| self.views[i].egl_surf.is_some()) {
+                let _ = self.make_current(vi);
+            }
+            for (_, (t, _, _)) in self.labels.drain() {
+                if let Some(g) = self.gfx.as_ref() {
+                    g.delete_tex(t);
+                }
+            }
+        }
+        self.refresh();
     }
 
     /// Reads `settings.json` again and applies it (also called by `glassdockctl reload`).
@@ -2030,6 +2055,7 @@ impl App {
                 "ok\n".into()
             }
             "reload" => {
+                self.reload_catalog();
                 self.reload_settings();
                 "ok\n".into()
             }
