@@ -15,9 +15,46 @@ pub const RECOMMENDED_MIN: u32 = 1;
 pub const RECOMMENDED_MAX: u32 = 5;
 pub const RECOMMENDED_DEFAULT: u32 = 3;
 
+/// The screen edge the dock sits on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Position {
+    #[default]
+    Bottom,
+    Top,
+    Left,
+    Right,
+}
+
+impl Position {
+    pub const ALL: [Position; 4] = [Position::Bottom, Position::Top, Position::Left, Position::Right];
+
+    /// The value stored in `settings.json`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Position::Bottom => "bottom",
+            Position::Top => "top",
+            Position::Left => "left",
+            Position::Right => "right",
+        }
+    }
+
+    /// Parses the stored value (case-insensitive); anything else is `None`.
+    pub fn parse(s: &str) -> Option<Position> {
+        Position::ALL.into_iter().find(|p| p.as_str().eq_ignore_ascii_case(s.trim()))
+    }
+
+    /// The dock runs along the screen's vertical axis (left or right edge).
+    pub fn is_vertical(self) -> bool {
+        matches!(self, Position::Left | Position::Right)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Settings {
-    /// The dock hides and slides in when the pointer touches the bottom edge. When off, it stays
+    /// Screen edge the dock sits on: `bottom` (default), `top`, `left` or `right`.
+    pub position: Position,
+    /// The dock hides and slides in when the pointer touches its screen edge. When off, it stays
     /// visible and reserves its space on the screen (windows are not placed under it).
     pub auto_hide: bool,
     /// The glass shows the backdrop live (Hyprland blurs it every frame) instead of refracting a
@@ -39,6 +76,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Settings {
+            position: Position::Bottom,
             auto_hide: true,
             live_glass: true,
             magnification: true,
@@ -81,6 +119,9 @@ impl Settings {
             .ok()
             .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
         if let Some(o) = value.as_ref().and_then(|v| v.as_object()) {
+            if let Some(p) = o.get("position").and_then(|v| v.as_str()).and_then(Position::parse) {
+                s.position = p;
+            }
             if let Some(b) = o.get("auto_hide").and_then(|v| v.as_bool()) {
                 s.auto_hide = b;
             }
@@ -248,6 +289,25 @@ mod tests {
     }
 
     #[test]
+    fn position_defaults_to_bottom_and_reads_the_key() {
+        let d = tmp("position");
+        assert_eq!(Settings::default().position, Position::Bottom);
+        std::fs::write(d.join("a.json"), r#"{ "zoom": 2.0 }"#).unwrap();
+        assert_eq!(Settings::load_from(&d.join("a.json")).position, Position::Bottom, "absent key");
+        for (txt, want) in [("top", Position::Top), ("left", Position::Left), ("Right", Position::Right)] {
+            std::fs::write(d.join("b.json"), format!(r#"{{ "position": "{txt}" }}"#)).unwrap();
+            assert_eq!(Settings::load_from(&d.join("b.json")).position, want);
+        }
+        std::fs::write(d.join("c.json"), r#"{ "position": "middle" }"#).unwrap();
+        assert_eq!(Settings::load_from(&d.join("c.json")).position, Position::Bottom, "unknown value");
+        std::fs::write(d.join("d.json"), r#"{ "position": 3 }"#).unwrap();
+        assert_eq!(Settings::load_from(&d.join("d.json")).position, Position::Bottom, "wrong type");
+        let p = d.join("e.json");
+        Settings { position: Position::Left, ..Settings::default() }.save_to(&p).unwrap();
+        assert!(std::fs::read_to_string(&p).unwrap().contains("\"position\": \"left\""));
+    }
+
+    #[test]
     fn partial_file_keeps_other_defaults() {
         let d = tmp("partial");
         std::fs::write(d.join("s.json"), r#"{ "recommended": false }"#).unwrap();
@@ -280,6 +340,7 @@ mod tests {
         let d = tmp("roundtrip");
         let p = d.join("sub").join("s.json");
         let s = Settings {
+            position: Position::Right,
             auto_hide: false,
             live_glass: false,
             magnification: false,

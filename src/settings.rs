@@ -11,7 +11,7 @@
 //!
 //! Like the dock it redraws only while something animates or changed (frame-callback driven), so
 //! an untouched window costs no CPU.
-use crate::config::{self, Settings, RECOMMENDED_MAX, RECOMMENDED_MIN, ZOOM_MAX, ZOOM_MIN};
+use crate::config::{self, Position, Settings, RECOMMENDED_MAX, RECOMMENDED_MIN, ZOOM_MAX, ZOOM_MIN};
 use crate::gfx::{self, Gfx, Tex};
 use crate::i18n::{tr, Msg};
 use crate::raster::TextRenderer;
@@ -77,7 +77,7 @@ const XKB_MOD_CONTROL: u32 = 1 << 2;
 // ---------------------------------------------------------------------------------------------
 
 const WIN_W: f32 = 560.0;
-const WIN_H: f32 = 672.0;
+const WIN_H: f32 = 724.0;
 /// Matches Hyprland's `decoration:rounding` on this setup: the compositor blurs (and clips) the
 /// window with that radius, a larger one would leave blurred corners poking out of the glass.
 const WIN_RADIUS: f32 = 12.0;
@@ -105,6 +105,10 @@ const STRETCH: f32 = 7.0;
 const STEP_BTN_W: f32 = 38.0;
 const STEP_BTN_H: f32 = 28.0;
 const STEP_VALUE_W: f32 = 34.0;
+const SEG_W: f32 = 70.0;
+const SEG_H: f32 = 28.0;
+/// Space between the edge of the position selector and its segments.
+const SEG_PAD: f32 = 3.0;
 const CLEAR_W: f32 = 240.0;
 const CLEAR_H: f32 = 34.0;
 const CLOSE_D: f32 = 14.0;
@@ -166,9 +170,13 @@ enum Ctl {
     AutoHide,
     LiveGlass,
     OutlineSystem,
+    PosBottom,
+    PosTop,
+    PosLeft,
+    PosRight,
 }
 
-const CTL_COUNT: usize = 10;
+const CTL_COUNT: usize = 14;
 const ALL_CTLS: [Ctl; CTL_COUNT] = [
     Ctl::Close,
     Ctl::Magnification,
@@ -180,25 +188,51 @@ const ALL_CTLS: [Ctl; CTL_COUNT] = [
     Ctl::AutoHide,
     Ctl::LiveGlass,
     Ctl::OutlineSystem,
+    Ctl::PosBottom,
+    Ctl::PosTop,
+    Ctl::PosLeft,
+    Ctl::PosRight,
 ];
 
 impl Ctl {
     fn idx(self) -> usize {
         self as usize
     }
+
+    /// The dock position a segment of the position selector stands for.
+    fn position(self) -> Option<Position> {
+        match self {
+            Ctl::PosBottom => Some(Position::Bottom),
+            Ctl::PosTop => Some(Position::Top),
+            Ctl::PosLeft => Some(Position::Left),
+            Ctl::PosRight => Some(Position::Right),
+            _ => None,
+        }
+    }
+
+    fn for_position(p: Position) -> Ctl {
+        match p {
+            Position::Bottom => Ctl::PosBottom,
+            Position::Top => Ctl::PosTop,
+            Position::Left => Ctl::PosLeft,
+            Position::Right => Ctl::PosRight,
+        }
+    }
 }
 
 // Row indices into `Layout::rows`.
-const ROW_HIDE: usize = 0;
-const ROW_LIVE: usize = 1;
-const ROW_OUTLINE: usize = 2;
-const ROW_MAG: usize = 3;
-const ROW_ZOOM: usize = 4;
-const ROW_REC: usize = 5;
-const ROW_COUNT: usize = 6;
-const ROW_CLEAR: usize = 7;
-const ROW_N: usize = 8;
+const ROW_POS: usize = 0;
+const ROW_HIDE: usize = 1;
+const ROW_LIVE: usize = 2;
+const ROW_OUTLINE: usize = 3;
+const ROW_MAG: usize = 4;
+const ROW_ZOOM: usize = 5;
+const ROW_REC: usize = 6;
+const ROW_COUNT: usize = 7;
+const ROW_CLEAR: usize = 8;
+const ROW_N: usize = 9;
 const ROW_HEIGHTS: [f32; ROW_N] = [
+    ROW_PLAIN_H,
     ROW_HINT_H,
     ROW_HINT_H,
     ROW_HINT_H,
@@ -209,7 +243,7 @@ const ROW_HEIGHTS: [f32; ROW_N] = [
     ROW_BTN_H,
 ];
 /// (first row, number of rows) of each card.
-const SECTIONS: [(usize, usize); 2] = [(ROW_HIDE, 5), (ROW_REC, 3)];
+const SECTIONS: [(usize, usize); 2] = [(ROW_POS, 6), (ROW_REC, 3)];
 
 #[derive(Clone, Debug, PartialEq)]
 struct Layout {
@@ -352,6 +386,18 @@ fn stepper(row: &Rect) -> (Rect, Rect, Rect) {
     (minus, value, plus)
 }
 
+/// The track of the position selector and its four segments (bottom, top, left, right).
+fn position_selector(row: &Rect) -> (Rect, [Rect; 4]) {
+    let w = 4.0 * SEG_W + 2.0 * SEG_PAD;
+    let h = SEG_H + 2.0 * SEG_PAD;
+    let track = Rect::new(row.right() - PAD - w, row.cy() - h * 0.5, w, h);
+    let mut segs = [Rect::default(); 4];
+    for (i, seg) in segs.iter_mut().enumerate() {
+        *seg = Rect::new(track.x + SEG_PAD + i as f32 * SEG_W, track.y + SEG_PAD, SEG_W, SEG_H);
+    }
+    (track, segs)
+}
+
 fn clear_button(row: &Rect) -> Rect {
     Rect::new(row.cx() - CLEAR_W * 0.5, row.cy() - CLEAR_H * 0.5, CLEAR_W, CLEAR_H)
 }
@@ -375,6 +421,12 @@ fn enabled(s: &Settings) -> Enabled {
 fn hit_test(l: &Layout, en: &Enabled, x: f32, y: f32) -> Option<Ctl> {
     if l.close.inflate(6.0, 6.0).contains(x, y) {
         return Some(Ctl::Close);
+    }
+    let (_, segs) = position_selector(&l.rows[ROW_POS]);
+    for (seg, c) in segs.iter().zip([Ctl::PosBottom, Ctl::PosTop, Ctl::PosLeft, Ctl::PosRight]) {
+        if seg.inflate(0.0, SEG_PAD).contains(x, y) {
+            return Some(c);
+        }
     }
     // A toggle is clickable on its whole row, which is a much bigger target than the capsule.
     if l.rows[ROW_HIDE].contains(x, y) {
@@ -419,6 +471,11 @@ fn activate(s: &mut Settings, c: Ctl) -> bool {
         Ctl::Recommended => s.recommended = !s.recommended,
         Ctl::Minus => s.recommended_count = step_count(s.recommended_count, -1),
         Ctl::Plus => s.recommended_count = step_count(s.recommended_count, 1),
+        Ctl::PosBottom | Ctl::PosTop | Ctl::PosLeft | Ctl::PosRight => {
+            if let Some(p) = c.position() {
+                s.position = p;
+            }
+        }
         Ctl::Close | Ctl::Zoom | Ctl::Clear => {}
     }
     *s != before
@@ -800,6 +857,10 @@ fn parse_ctl(s: &str) -> Option<Ctl> {
         "7" | "hide" | "autohide" => Some(Ctl::AutoHide),
         "8" | "live" => Some(Ctl::LiveGlass),
         "9" | "outline" => Some(Ctl::OutlineSystem),
+        "10" | "bottom" => Some(Ctl::PosBottom),
+        "11" | "top" => Some(Ctl::PosTop),
+        "12" | "left" => Some(Ctl::PosLeft),
+        "13" | "right" => Some(Ctl::PosRight),
         _ => None,
     }
 }
@@ -1381,6 +1442,7 @@ impl Renderer {
         let dim = |e: f32| 1.0 - 0.58 * (1.0 - e);
         // Rows: (row, label, hint, dimming)
         let rows = [
+            (ROW_POS, Msg::DockPosition, None, 1.0),
             (ROW_HIDE, Msg::AutoHide, Some(Msg::AutoHideHint), 1.0),
             (ROW_LIVE, Msg::LiveGlass, Some(Msg::LiveGlassHint), 1.0),
             (ROW_OUTLINE, Msg::OutlineSystem, Some(Msg::OutlineSystemHint), 1.0),
@@ -1396,6 +1458,7 @@ impl Renderer {
             let ctl_w = match ri {
                 ROW_ZOOM => SLIDER_W + 70.0,
                 ROW_COUNT => 2.0 * STEP_BTN_W + STEP_VALUE_W + 12.0,
+                ROW_POS => 4.0 * SEG_W + 2.0 * SEG_PAD + 12.0,
                 _ => TOGGLE_W + 12.0,
             };
             let max_w = row.w - 2.0 * PAD - ctl_w;
@@ -1438,6 +1501,8 @@ impl Renderer {
                 }
             }
         }
+
+        self.draw_position_selector(cv, &l.rows[ROW_POS], s.position, an);
 
         // Toggles.
         self.draw_toggle(cv, &l.rows[ROW_HIDE], an.on[2], Ctl::AutoHide, an, 1.0);
@@ -1584,6 +1649,48 @@ impl Renderer {
         .fade(fade);
         self.boxed(cv, tr_, tr_.h * 0.5, &track);
         self.knob(cv, toggle_knob(&tr_, on, pr), hv, pr, fade);
+    }
+
+    /// Segmented control for the dock position: a glass track with the chosen segment in green.
+    fn draw_position_selector(&mut self, cv: Canvas, row: &Rect, current: Position, an: &Anims) {
+        let (track, segs) = position_selector(row);
+        let off = Style {
+            top: [0.80, 0.82, 0.90, 0.22],
+            bot: [0.72, 0.75, 0.84, 0.30],
+            stroke_a: white(0.24),
+            stroke_b: white(0.07),
+            stroke_w: 1.0,
+            spec: 0.30,
+            shade: 0.5,
+            ..Style::NONE
+        };
+        self.boxed(cv, track, track.h * 0.5, &off);
+        let labels = [Msg::PosBottom, Msg::PosTop, Msg::PosLeft, Msg::PosRight];
+        for (i, (seg, msg)) in segs.iter().zip(labels).enumerate() {
+            let ctl = Ctl::for_position(Position::ALL[i]);
+            let hv = an.hover[ctl.idx()];
+            let selected = Position::ALL[i] == current;
+            let r = seg.scaled(1.0 - 0.02 * an.press[ctl.idx()]);
+            if selected {
+                let st = Style {
+                    top: [GREEN[0] + 0.05, GREEN[1] + 0.04, GREEN[2] + 0.05, 1.0],
+                    bot: [GREEN[0] - 0.04, GREEN[1] - 0.06, GREEN[2] - 0.04, 1.0],
+                    stroke_a: white(0.30),
+                    stroke_b: white(0.08),
+                    stroke_w: 1.0,
+                    spec: 0.6,
+                    shade: 0.5,
+                    shadow: [0.25, 3.0, 1.5],
+                    ..Style::NONE
+                };
+                self.boxed(cv, r, r.h * 0.5, &st);
+            } else if hv > 0.01 {
+                self.boxed(cv, r, r.h * 0.5, &Style::flat(white(0.13 * hv)));
+            }
+            let ink = if selected { white(0.98) } else { with_alpha(rgb(TEXT), 0.80 + 0.15 * hv) };
+            let txt = self.fit(tr(msg), 12.5, true, SEG_W - 8.0);
+            self.text(cv, &txt, 12.5, true, Align::Center, r.cx(), r.cy() + 4.4, ink);
+        }
     }
 
     fn draw_slider(&self, cv: Canvas, track: &Rect, frac: f32, an: &Anims, fade: f32, en: f32) {
@@ -2472,6 +2579,42 @@ mod tests {
     }
 
     #[test]
+    fn position_selector_fits_hits_and_sets_the_position() {
+        let l = lay();
+        let row = l.rows[ROW_POS];
+        let (track, segs) = position_selector(&row);
+        assert!(track.x > row.x + 120.0 && track.right() < row.right(), "room for the label");
+        for w in segs.windows(2) {
+            assert!((w[0].right() - w[1].x).abs() < 1e-3 && w[0].w == SEG_W);
+        }
+        assert!(segs[0].x >= track.x && segs[3].right() <= track.right());
+        let en = enabled(&Settings::default());
+        let want = [Ctl::PosBottom, Ctl::PosTop, Ctl::PosLeft, Ctl::PosRight];
+        for (seg, c) in segs.iter().zip(want) {
+            assert_eq!(hit_test(&l, &en, seg.cx(), seg.cy()), Some(c));
+        }
+        assert_eq!(hit_test(&l, &en, row.x + 20.0, row.cy()), None, "the label is not a control");
+        let mut s = Settings::default();
+        assert_eq!(s.position, Position::Bottom);
+        assert!(!activate(&mut s, Ctl::PosBottom), "already there");
+        for (c, p) in want.into_iter().zip(Position::ALL) {
+            assert_eq!(Ctl::for_position(p), c);
+            s.position = if p == Position::Left { Position::Right } else { Position::Left };
+            assert!(activate(&mut s, c));
+            assert_eq!(s.position, p);
+        }
+        assert_eq!(parse_ctl("left"), Some(Ctl::PosLeft));
+        // A click acts on release, through the state machine.
+        let mut u = ui();
+        let seg = segs[2];
+        u.press(seg.cx(), seg.cy());
+        assert_eq!(u.s.position, Position::Bottom);
+        let fx = u.release(seg.cx(), seg.cy());
+        assert!(fx.save && fx.reload_now);
+        assert_eq!(u.s.position, Position::Left);
+    }
+
+    #[test]
     fn toggles_flip() {
         let mut s = Settings::default();
         assert!(activate(&mut s, Ctl::Magnification));
@@ -2705,7 +2848,7 @@ mod tests {
     fn separators_sit_between_rows_of_one_card() {
         let l = lay();
         let seps = l.separators();
-        assert_eq!(seps.len(), 6);
+        assert_eq!(seps.len(), 7);
         for s in seps {
             assert!(l.cards.iter().any(|c| s.y > c.y && s.bottom() < c.bottom()));
         }

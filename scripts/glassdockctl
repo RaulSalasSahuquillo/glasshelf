@@ -6,13 +6,14 @@
 #   dump                       print the dock state as JSON (monitors, scale, slots, draw counters)
 #   reveal [output|all]        show the dock for 4 s
 #   hide   [output|all]        hide it now
-#   hover  <output> <x|off>    simulate the pointer over x (logical px inside the dock surface) for 4 s
+#   hover  <output> <x|off>    simulate the pointer over x (logical px along the dock: from the left of the
+#                              surface, or from its top for a left/right dock) for 4 s
 #   menu   <output> <app-key>  open the context menu of an app (e.g. kitty.desktop)
 #   refresh                    re-read windows and desktop entries
 #   reload                     re-read settings.json (the settings window does this by itself)
 #   color                      re-read the system accent (Hyprland's active border) for the
 #                              "outline follows system colour" option; prints ok, or off when the option is off
-#   drag   <output> <key> <x> [hold]   drag a pinned icon to x like the mouse would (testing)
+#   drag   <output> <key> <x> [hold]   drag a pinned icon to x (along the dock, as in hover) like the mouse would (testing)
 #   dragend [output]           drop an icon that is being held with `drag ... hold`
 #   add                        open the "add app" picker (needs rofi)
 #   shader <dir>               hot-load glass.vert / glass.frag from <dir> (shader development)

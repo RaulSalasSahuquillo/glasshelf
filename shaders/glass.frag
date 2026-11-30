@@ -115,13 +115,19 @@ void main() {
     float t = max(-d, 0.0);                    // depth inside, device px
     float x = sat1(t / bw);                    // 0 at rim .. 1 at end of bevel
     float omx = 1.0 - x;
-    float capK = smoothstep(hb.x - r - 6.0 * S, hb.x - r + 10.0 * S, abs(pc.x));   // 1 at the capsule ends
+    // The capsule is horizontal (top/bottom dock) or vertical (left/right dock): `pa`/`ha` are the
+    // offset and half-extent along its long axis.
+    bool vert = u_panel.w > u_panel.z;
+    float pa = vert ? pc.y : pc.x;
+    float ha = vert ? hb.y : hb.x;
+    float capK = smoothstep(ha - r - 6.0 * S, ha - r + 10.0 * S, abs(pa));   // 1 at the capsule ends
     float Dd = bw * FOLD * pow(omx, FOLD_K) * mix(1.0, 0.65, capK) * mix(1.0, 0.8, bright);   // inward displacement
     float dsdt = abs(1.0 - FOLD * FOLD_K * pow(omx, FOLD_K - 1.0));
     float lodB = 0.85 * log2(max(dsdt, 1.0));  // minification inside the fold
 
-    float hmag = clamp(abs(pc.x) - (hb.x - r), 0.0, r) * (pc.x < 0.0 ? -1.0 : 1.0) * 0.06;
-    vec2 base = p + u_sample_shift - vec2(hmag, vmed.y * 0.12);
+    float hmag = clamp(abs(pa) - (ha - r), 0.0, r) * (pa < 0.0 ? -1.0 : 1.0) * 0.06;
+    vec2 skew = vert ? vec2(vmed.x * 0.12, hmag) : vec2(hmag, vmed.y * 0.12);
+    vec2 base = p + u_sample_shift - skew;
     vec2 invS = 1.0 / u_surface;
     float dispK = DISP * pow(omx, 1.6);
     vec3 Dc = Dd * vec3(1.0 - dispK, 1.0, 1.0 + dispK);

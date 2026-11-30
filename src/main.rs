@@ -14,7 +14,10 @@ mod settings;
 mod usage;
 
 use anyhow::{anyhow, Result};
-use dock::{Kind, Layout, Slot, ADD_BASE, BOTTOM_GAP, DRAG_THRESHOLD, HIDE_DELAY, ICON, PAD_BOTTOM, PANEL_H};
+use config::Position;
+use dock::{
+    map_rect, map_vec, Kind, Layout, Slot, ADD_BASE, BOTTOM_GAP, DRAG_THRESHOLD, HIDE_DELAY, ICON, PAD_BOTTOM, PANEL_H,
+};
 use i18n::{tr, Msg};
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState, Region},
@@ -187,6 +190,7 @@ struct View {
 struct Press {
     vi: usize,
     key: String,
+    /// Pointer position when it went down, in the layout's abstract space (see `dock`).
     pos: (f32, f32),
     draggable: bool,
 }
@@ -271,6 +275,25 @@ fn dbg_log(msg: &str) {
     }
 }
 
+/// Layer-shell anchor of a dock: one edge only, so the compositor centres it along that edge.
+fn anchor_for(pos: Position) -> Anchor {
+    match pos {
+        Position::Bottom => Anchor::BOTTOM,
+        Position::Top => Anchor::TOP,
+        Position::Left => Anchor::LEFT,
+        Position::Right => Anchor::RIGHT,
+    }
+}
+
+/// Length of a monitor along the dock (`Layout::max_w`): its width, or its height for left/right.
+fn along_len(pos: Position, logical: (i32, i32)) -> f32 {
+    if pos.is_vertical() {
+        logical.1 as f32
+    } else {
+        logical.0 as f32
+    }
+}
+
 /// Layer-shell namespace of the dock (what compositor rules match). Default `glassdock`.
 fn namespace() -> String {
     std::env::var("GLASSDOCK_NAMESPACE")
@@ -302,7 +325,8 @@ USAGE:
     glassdock settings        open the settings window
     glassdock --help | --version
 
-The dock is configured in the settings window (settings.json) and through environment variables:
+The dock is configured in the settings window (settings.json: position, auto-hide, zoom...) and
+through environment variables:
     GLASSDOCK_OUTPUTS   comma-separated monitor names to show the dock on (default: all)
     GLASSDOCK_PINNED    path of the pinned-apps JSON (default: ~/.config/glassdock/pinned.json)
     GLASSDOCK_LANG      language of the dock's menus: en or es (default: from your locale)
@@ -562,7 +586,7 @@ impl App {
             Some(namespace()),
             Some(output),
         );
-        layer.set_anchor(Anchor::BOTTOM);
+        layer.set_anchor(anchor_for(self.settings.position));
         layer.set_exclusive_zone(self.exclusive_zone());
         layer.set_keyboard_interactivity(KeyboardInteractivity::None);
         let mut layout = Layout::new();
@@ -570,9 +594,10 @@ impl App {
         // Without this a dock that starts on an empty desktop stays hidden until the next event.
         let mons = self.hypr.as_ref().map(|h| h.monitors()).unwrap_or_default();
         layout.forced_visible = self.monitor_is_empty(&mons, &name);
-        layout.max_w = out_size.0 as f32;
+        layout.max_w = along_len(self.settings.position, out_size);
         layout.resize_for_slots();
-        layer.set_size(layout.w as u32, layout.h as u32);
+        let (sw, sh) = layout.screen_size();
+        layer.set_size(sw as u32, sh as u32);
         let id = self.view_serial;
         self.view_serial += 1;
         let viewport = self.viewporter.as_ref().map(|v| v.get_viewport(&surface, &self.qh, ()));
@@ -643,7 +668,8 @@ impl App {
     fn ensure_egl(&mut self, vi: usize) -> Result<()> {
         let (w, h, scale, int_scale, has_vp) = {
             let v = &self.views[vi];
-            (v.layout.w, v.layout.h, v.scale, v.int_scale, v.viewport.is_some())
+            let (w, h) = v.layout.screen_size();
+            (w, h, v.scale, v.int_scale, v.viewport.is_some())
         };
         let (bw, bh) = if has_vp {
             ((w * scale).round() as i32, (h * scale).round() as i32)
@@ -750,12 +776,13 @@ impl App {
         slots.push(mk(Kind::Sep, 0, "sep2".into(), dock::SEP_W));
         slots.push(mk(Kind::Add, 0, "add".into(), ADD_BASE));
         layout.slots = slots;
+        layout.pos = self.settings.position;
         layout.zoom = self.settings.zoom;
         layout.magnify = self.settings.magnification;
         layout.auto_hide = self.settings.auto_hide;
     }
 
-    /// Space the dock reserves at the bottom of each monitor: none while it hides itself (-1 also
+    /// Space the dock reserves at its screen edge on each monitor: none while it hides itself (-1 also
     /// keeps it clear of other surfaces' zones), the resting panel plus its gap when always shown.
     fn exclusive_zone(&self) -> i32 {
         if self.settings.auto_hide {
@@ -836,7 +863,11 @@ impl App {
         if new != self.settings {
             dbg_log(&format!("settings changed: {new:?}"));
             let hide_changed = new.auto_hide != self.settings.auto_hide;
+            let pos_changed = new.position != self.settings.position;
             self.settings = new;
+            if pos_changed {
+                self.apply_position();
+            }
             self.sync_accent(true, true);
             // A bigger zoom needs sharper icon textures (and a smaller one frees memory).
             let px = icon_px_for(self.settings.zoom);
@@ -844,7 +875,7 @@ impl App {
                 self.icon_px = px;
                 self.icons_stale = true; // sync_icons swaps them once a GL context is current
             }
-            if hide_changed {
+            if hide_changed && !pos_changed {
                 let zone = self.exclusive_zone();
                 for v in &self.views {
                     v.layer.set_exclusive_zone(zone);
@@ -858,6 +889,37 @@ impl App {
         // Showing or hiding for good is an animation the pointer did not start: kick it off.
         for vi in 0..self.views.len() {
             self.request_redraw(vi);
+        }
+    }
+
+    /// Moves every dock to `settings.position`: new anchor and surface size, the pending pointer
+    /// state (drag, menu) is dropped since it belongs to the old geometry.
+    fn apply_position(&mut self) {
+        let pos = self.settings.position;
+        let zone = self.exclusive_zone();
+        self.press = None;
+        for vi in 0..self.views.len() {
+            let v = &mut self.views[vi];
+            v.layout.cancel_drag();
+            v.layout.pos = pos;
+            v.layout.max_w = along_len(pos, v.out_size);
+            v.layout.resize_for_slots();
+            v.layout.pointer = None;
+            v.layout.menu_open = false;
+            v.menu = None;
+            v.region_sig = None;
+            v.backdrop_stale = true;
+            let (sw, sh) = v.layout.screen_size();
+            v.layer.set_anchor(anchor_for(pos));
+            v.layer.set_size(sw as u32, sh as u32);
+            v.layer.set_exclusive_zone(zone);
+            v.layer.commit();
+            if v.configured {
+                // Do not wait for the configure to resize the buffer: the next frame is the new shape.
+                if let Err(e) = self.ensure_egl(vi) {
+                    eprintln!("EGL: {e}");
+                }
+            }
         }
     }
 
@@ -897,7 +959,8 @@ impl App {
             v.layout = layout;
             v.backdrop_stale = true;
             if changed {
-                v.layer.set_size(v.layout.w as u32, v.layout.h as u32);
+                let (sw, sh) = v.layout.screen_size();
+                v.layer.set_size(sw as u32, sh as u32);
                 v.layer.commit();
             }
         }
@@ -1045,9 +1108,14 @@ impl App {
         v.capturing = true;
         dbg_log(&format!("capture started on {}", v.name));
         let (ow, oh) = v.out_size;
-        let (w, h) = (v.layout.w as i32, v.layout.h as i32);
-        let x = (ow - w) / 2;
-        let y = oh - h;
+        let (w, h) = (v.layout.screen_size().0 as i32, v.layout.screen_size().1 as i32);
+        // Where the compositor puts the surface: centred along the edge it is anchored to.
+        let (x, y) = match v.layout.pos {
+            Position::Bottom => ((ow - w) / 2, oh - h),
+            Position::Top => ((ow - w) / 2, 0),
+            Position::Left => (0, (oh - h) / 2),
+            Position::Right => (ow - w, (oh - h) / 2),
+        };
         let data = CaptureData {
             view: vi,
             st: Mutex::new(CapState {
@@ -1170,7 +1238,7 @@ impl App {
     fn update_region(&mut self, vi: usize) {
         let menu_rect = self.views[vi].menu.as_ref().map(|m| m.rect);
         let v = &mut self.views[vi];
-        let mut rects = v.layout.input_rects();
+        let mut rects = v.layout.input_rects_screen();
         if let Some(m) = menu_rect {
             // The menu joins the panel's rect (first one), so going from an icon up to the
             // menu never crosses a gap; with the dock hidden it is a rect of its own.
@@ -1205,11 +1273,17 @@ impl App {
     }
 
     fn render(&mut self, vi: usize, now: Instant) {
-        let (bw, bh, scale) = {
+        let (bw, bh, scale, pos) = {
             let v = &self.views[vi];
-            (v.buf.0, v.buf.1, v.buf.0 as f32 / v.layout.w)
+            (v.buf.0, v.buf.1, v.buf.0 as f32 / v.layout.screen_size().0, v.layout.pos)
         };
+        // `surf`: the surface on the screen. Everything below is laid out in the dock's abstract
+        // space (along the dock / across it, edge at the bottom, device px) and `m` maps each
+        // rectangle to its place on the screen for the chosen edge.
         let surf = (bw as f32, bh as f32);
+        let vertical = pos.is_vertical();
+        let (along, cross) = if vertical { (surf.1, surf.0) } else { (surf.0, surf.1) };
+        let m = |r: [f32; 4]| map_rect(pos, r, cross);
         self.gfx.as_ref().unwrap().begin_frame(bw, bh);
         if self.views[vi].layout.reveal < 0.004 || self.views[vi].layout.slots.is_empty() {
             return;
@@ -1227,8 +1301,8 @@ impl App {
         let quad = [
             qx,
             qy,
-            (panel_px[2] + 2.0 * margin).min(surf.0 - qx),
-            (panel_px[3] + 2.0 * margin + 20.0 * scale).min(surf.1 - qy),
+            (panel_px[2] + 2.0 * margin).min(along - qx),
+            (panel_px[3] + 2.0 * margin + 20.0 * scale).min(cross - qy),
         ];
         let t = now.duration_since(self.start).as_secs_f32();
         let accent_now = self.accent.current(now);
@@ -1237,16 +1311,19 @@ impl App {
             let v = &self.views[vi];
             if let Some(bd) = v.backdrop.as_ref() {
                 let ptr = match pointer {
-                    Some((px, py)) => (px * scale, py * scale, hover),
+                    Some((px, py)) => {
+                        let (x, y) = dock::map_pt(pos, (px * scale, py * scale), cross);
+                        (x, y, hover)
+                    }
                     None => (-1000.0, -1000.0, 0.0),
                 };
                 g.glass(
                     surf,
                     bd,
-                    panel_px,
-                    quad,
+                    m(panel_px),
+                    m(quad),
                     scale,
-                    (0.0, (rest_top - pg.top) * scale),
+                    map_vec(pos, (0.0, (rest_top - pg.top) * scale)),
                     ptr,
                     lum,
                     t,
@@ -1256,7 +1333,7 @@ impl App {
             } else {
                 g.shape(
                     surf,
-                    panel_px,
+                    m(panel_px),
                     panel_px[3] * 0.5,
                     [0.05, 0.055, 0.08, 0.80],
                     [0.04, 0.04, 0.05, 0.25],
@@ -1287,12 +1364,12 @@ impl App {
                         let a = c[3];
                         g.shape(
                             surf,
-                            [
+                            m([
                                 (s.x + s.w / 2.0) * scale - 0.5 * scale,
                                 (pg.top + 14.0) * scale,
                                 1.0 * scale,
                                 (PANEL_H - 28.0) * scale,
-                            ],
+                            ]),
                             0.0,
                             [c[0] * a, c[1] * a, c[2] * a, a],
                             [0.0; 4],
@@ -1318,13 +1395,13 @@ impl App {
                                 [C_FG[0] * 0.9, C_FG[1] * 0.9, C_FG[2] * 0.9, 0.9],
                             )
                         };
-                        g.shape(surf, [x, y, size, size], size / 2.0, fill, stroke, 1.0 * scale);
+                        g.shape(surf, m([x, y, size, size]), size / 2.0, fill, stroke, 1.0 * scale);
                         let k = size * 0.22;
                         let th = (size * 0.055).max(1.5 * scale);
                         let (cx, cy) = (x + size / 2.0, y + size / 2.0);
                         g.shape(
                             surf,
-                            [cx - k, cy - th / 2.0, 2.0 * k, th],
+                            m([cx - k, cy - th / 2.0, 2.0 * k, th]),
                             th / 2.0,
                             plus,
                             [0.0; 4],
@@ -1332,7 +1409,7 @@ impl App {
                         );
                         g.shape(
                             surf,
-                            [cx - th / 2.0, cy - k, th, 2.0 * k],
+                            m([cx - th / 2.0, cy - k, th, 2.0 * k]),
                             th / 2.0,
                             plus,
                             [0.0; 4],
@@ -1350,7 +1427,7 @@ impl App {
                         if s.s > 1.02 {
                             lifted.push((si, rect));
                         } else if let Some(t) = self.icons.get(&s.key) {
-                            g.texture(surf, t, rect, [1.0; 4], false);
+                            g.texture(surf, t, m(rect), [1.0; 4], false);
                         }
                         if let Some(e) = self.entries.get(s.entry) {
                             if !e.windows.is_empty() {
@@ -1360,7 +1437,7 @@ impl App {
                                     let (w, h) = (14.0 * scale, 4.0 * scale);
                                     g.shape(
                                         surf,
-                                        [cx - w / 2.0, cy - h / 2.0, w, h],
+                                        m([cx - w / 2.0, cy - h / 2.0, w, h]),
                                         h / 2.0,
                                         [C_BLUE[0] * 0.95, C_BLUE[1] * 0.95, C_BLUE[2] * 0.95, 0.95],
                                         [0.0; 4],
@@ -1373,7 +1450,7 @@ impl App {
                                     } else {
                                         [0.55, 0.55, 0.55, 0.55]
                                     };
-                                    g.shape(surf, [cx - r, cy - r, 2.0 * r, 2.0 * r], r, c, [0.0; 4], 0.0);
+                                    g.shape(surf, m([cx - r, cy - r, 2.0 * r, 2.0 * r]), r, c, [0.0; 4], 0.0);
                                 }
                             }
                         }
@@ -1382,7 +1459,7 @@ impl App {
             }
             for (si, rect) in &lifted {
                 if let Some(t) = self.icons.get(&slots[*si].key) {
-                    g.texture(surf, t, *rect, [1.0; 4], false);
+                    g.texture(surf, t, m(*rect), [1.0; 4], false);
                 }
             }
             if let Some(d) = &drag {
@@ -1395,14 +1472,14 @@ impl App {
                         let r = size + 2.0 * grow * scale;
                         g.shape(
                             surf,
-                            [cx - r / 2.0, cy - r / 2.0 + 5.0 * scale, r, r],
+                            m([cx - r / 2.0, cy - r / 2.0 + 5.0 * scale, r, r]),
                             r * 0.24,
                             [0.0, 0.0, 0.0, a],
                             [0.0; 4],
                             0.0,
                         );
                     }
-                    g.texture(surf, t, [cx - size / 2.0, cy - size / 2.0, size, size], [1.0; 4], false);
+                    g.texture(surf, t, m([cx - size / 2.0, cy - size / 2.0, size, size]), [1.0; 4], false);
                 }
             }
         }
@@ -1420,8 +1497,12 @@ impl App {
                             let g = self.gfx.as_ref().unwrap();
                             let (pw, ph) = (tw as f32 + 26.0 * scale, th as f32 + 14.0 * scale);
                             let cx = (s.x + s.w / 2.0) * scale;
-                            let x = (cx - pw / 2.0).clamp(4.0 * scale, (surf.0 - pw - 4.0 * scale).max(4.0 * scale));
-                            let y = icon_bottom - s.w * scale - 16.0 * scale - ph;
+                            // Pill extents along / across the dock: across is its width beside a
+                            // left/right dock, its height above or below a top/bottom one.
+                            let (pa, pc) = if vertical { (ph, pw) } else { (pw, ph) };
+                            let a0 = (cx - pa / 2.0).clamp(4.0 * scale, (along - pa - 4.0 * scale).max(4.0 * scale));
+                            let c0 = icon_bottom - s.w * scale - 16.0 * scale - pc;
+                            let [x, y, _, _] = m([a0, c0, pa, pc]);
                             let a = label_alpha;
                             g.shape(
                                 surf,
@@ -1547,22 +1628,26 @@ impl App {
         self.press = None; // a button that was down before this Enter is not ours
         self.set_cursor(wp_cursor_shape_device_v1::Shape::Default);
         let v = &mut self.views[vi];
-        v.layout.pointer = Some(pos);
+        v.layout.pointer = Some(v.layout.to_abs(pos));
         v.menu_close_at = None;
         self.request_redraw(vi);
     }
 
+    /// `pos` is the pointer on the surface; the menu works on it directly, the dock on its
+    /// abstract position (`Layout::to_abs`).
     fn pointer_motion(&mut self, vi: usize, pos: (f32, f32)) {
         let v = &mut self.views[vi];
-        v.layout.pointer = Some(pos);
+        let apos = v.layout.to_abs(pos);
+        v.layout.pointer = Some(apos);
         if let Some(m) = v.menu.as_mut() {
             m.hover = m.item_at(pos.0, pos.1);
         }
-        self.drag_motion(vi, pos);
+        self.drag_motion(vi, apos);
         self.request_redraw(vi);
     }
 
     /// A pressed draggable icon turns into a drag after DRAG_THRESHOLD px; then it follows the pointer.
+    /// `pos` is in the abstract space of the layout.
     fn drag_motion(&mut self, vi: usize, pos: (f32, f32)) {
         let Some(pr) = self.press.as_ref().filter(|p| p.vi == vi && p.draggable) else {
             return;
@@ -1613,7 +1698,7 @@ impl App {
         }
         // A click: the pointer must still be over the icon it went down on.
         let layout = &self.views[vi].layout;
-        let hit = layout.slot_at(pos.0).map(|si| layout.slots[si].clone());
+        let hit = layout.slot_at(layout.to_abs(pos).0).map(|si| layout.slots[si].clone());
         if let Some(slot) = hit.filter(|sl| sl.key == pr.key && sl.kind == Kind::App) {
             if let Some(e) = self.entries.get(slot.entry).cloned() {
                 self.activate_entry(vi, &e);
@@ -1675,7 +1760,8 @@ impl App {
             }
             return;
         }
-        let Some(si) = self.views[vi].layout.slot_at(pos.0) else {
+        let apos = self.views[vi].layout.to_abs(pos);
+        let Some(si) = self.views[vi].layout.slot_at(apos.0) else {
             return;
         };
         let slot = self.views[vi].layout.slots[si].clone();
@@ -1695,7 +1781,7 @@ impl App {
                         self.press = Some(Press {
                             vi,
                             key: slot.key.clone(),
-                            pos,
+                            pos: apos,
                             draggable: slot.draggable && e.pinned,
                         });
                     }
@@ -1778,11 +1864,14 @@ impl App {
             let list = self.pinned.list();
             let idx = e.app.as_ref().and_then(|a| list.iter().position(|p| *p == a.id));
             if let Some(i) = idx {
+                let vert = self.settings.position.is_vertical();
                 if i > 0 {
-                    push(&mut items, tr(Msg::MoveLeft), ItemKind::Item(MenuAction::MoveLeft));
+                    let label = tr(if vert { Msg::MoveUp } else { Msg::MoveLeft });
+                    push(&mut items, label, ItemKind::Item(MenuAction::MoveLeft));
                 }
                 if i + 1 < list.len() {
-                    push(&mut items, tr(Msg::MoveRight), ItemKind::Item(MenuAction::MoveRight));
+                    let label = tr(if vert { Msg::MoveDown } else { Msg::MoveRight });
+                    push(&mut items, label, ItemKind::Item(MenuAction::MoveRight));
                 }
             }
             push(&mut items, tr(Msg::Unpin), ItemKind::Item(MenuAction::Unpin));
@@ -1831,9 +1920,19 @@ impl App {
                 .sum::<f32>();
         let v = &mut self.views[vi];
         let s = &v.layout.slots[si];
-        let icon_top = v.layout.h - BOTTOM_GAP - PAD_BOTTOM - s.w;
-        let x = (s.x + s.w / 2.0 - w / 2.0).clamp(4.0, (v.layout.w - w - 4.0).max(4.0));
-        let y = (icon_top - 14.0 - h).max(4.0);
+        // The menu opens on the free side of the icon (away from the screen edge), centred on it
+        // along the dock; `far` is the distance from the screen edge to the icon's inner side.
+        let far = BOTTOM_GAP + PAD_BOTTOM + s.w;
+        let mid = s.x + s.w / 2.0;
+        let (sw, sh) = v.layout.screen_size();
+        let (x, y) = match v.layout.pos {
+            Position::Bottom => (mid - w / 2.0, sh - far - 14.0 - h),
+            Position::Top => (mid - w / 2.0, far + 14.0),
+            Position::Left => (far + 14.0, mid - h / 2.0),
+            Position::Right => (sw - far - 14.0 - w, mid - h / 2.0),
+        };
+        let x = x.clamp(4.0, (sw - w - 4.0).max(4.0));
+        let y = y.clamp(4.0, (sh - h - 4.0).max(4.0));
         v.menu = Some(Menu {
             key,
             items,
@@ -2160,8 +2259,8 @@ impl App {
                         })
                         .unwrap_or_else(|| "null".into());
                     s.push_str(&format!(
-                        "    {{\"name\":\"{}\",\"reveal\":{:.3},\"scale\":{:.3},\"buf\":[{},{}],\"surface\":[{},{}],\"draws\":{},\"busy\":{},\"frame_pending\":{},\"lum\":{:.3},\"backdrop\":{},\"capturing\":{},\"pointer\":{},\"menu\":{},\"region\":{},\"slots\":[{}]}}{}\n",
-                        v.name, v.layout.reveal, v.buf.0 as f32 / v.layout.w, v.buf.0, v.buf.1, v.layout.w, v.layout.h, v.draws, v.busy, v.frame_pending,
+                        "    {{\"name\":\"{}\",\"position\":\"{}\",\"reveal\":{:.3},\"scale\":{:.3},\"buf\":[{},{}],\"surface\":[{},{}],\"draws\":{},\"busy\":{},\"frame_pending\":{},\"lum\":{:.3},\"backdrop\":{},\"capturing\":{},\"pointer\":{},\"menu\":{},\"region\":{},\"slots\":[{}]}}{}\n",
+                        v.name, v.layout.pos.as_str(), v.layout.reveal, v.buf.0 as f32 / v.layout.screen_size().0, v.buf.0, v.buf.1, v.layout.screen_size().0, v.layout.screen_size().1, v.draws, v.busy, v.frame_pending,
                         v.lum, v.backdrop.is_some(), v.capturing, ptr, v.menu.is_some(), reg,
                         v.layout.slots.iter().map(|s| format!("[\"{}\",{:.3},{:.1},{:.1}]", s.key, s.s, s.x, s.w)).collect::<Vec<_>>().join(","),
                         if i + 1 < self.views.len() { "," } else { "" }
@@ -2247,7 +2346,7 @@ impl OutputHandler for App {
                 if let Some(ls) = info.logical_size {
                     if ls != v.out_size {
                         v.out_size = ls;
-                        v.layout.max_w = ls.0 as f32;
+                        v.layout.max_w = along_len(v.layout.pos, ls);
                         self.refresh_scheduled = false;
                         self.refresh(); // recompute the surface for the new width
                     }

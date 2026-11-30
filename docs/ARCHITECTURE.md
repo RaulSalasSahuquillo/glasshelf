@@ -49,16 +49,25 @@ flowchart LR
 
 ## One surface per monitor
 
-Each output gets a transparent `wlr-layer-shell` surface on the `top` layer, anchored to the bottom
-edge, with an exclusive zone of `-1` so windows are never resized. Its size is fixed, big enough for
+Each output gets a transparent `wlr-layer-shell` surface on the `top` layer, anchored to one
+edge (`position` setting: bottom by default, or top, left, right), with an exclusive zone of `-1` so windows are never resized. Its size is fixed, big enough for
 the fully magnified dock plus the shadow. Nothing is ever resized while animating.
+
+### Dock position
+
+`dock.rs` always lays the dock out horizontally with its screen edge at the bottom of the surface
+(an "abstract" space: `a` along the dock, `c` across it). `Layout::pos` says which real edge that is,
+and only the code that touches the screen maps between the two (`map_pt`, `map_rect`, `map_vec`):
+pointer positions in, drawing rectangles and the input region out, the screencopy rectangle and the
+layer-shell anchor/size. Left and right docks therefore reuse the magnification, drag, hit-testing
+and animation code unchanged; the glass shader picks its long axis from the panel's aspect ratio.
 
 ### The input-region trick
 
 A fixed, mostly transparent surface would swallow clicks meant for the windows beneath it. GlassDock
 therefore calls `wl_surface.set_input_region` with only the rectangle the dock currently occupies:
 
-- hidden: a **4 px tall hot zone** at the bottom edge, centred under the dock's resting position and a little wider than it,
+- hidden: a **4 px thick hot zone** at the screen edge, centred under the dock's resting position and a little wider than it,
 - visible: the dock capsule, grown by the magnification overshoot,
 - menu open: the dock plus the menu.
 

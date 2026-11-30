@@ -7,6 +7,9 @@ adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- Dock position: bottom (default), top, left or right, chosen in the settings window
+  (`"position"` in `settings.json`) and applied live. Side docks lay the icons out vertically;
+  magnification, labels, menus, drag and the glass all follow the edge.
 - Drag a pinned icon to reorder the dock: the other icons glide aside and the new order is saved.
 - Recommended apps: closed, unpinned apps you used recently or often appear after a divider
   (ranked by frecency, stored in `~/.local/state/glassdock/usage.json`, seeded once from GNOME

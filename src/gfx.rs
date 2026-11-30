@@ -418,7 +418,8 @@ impl Gfx {
             unsafe { self.gl.uniform_1_i32(Some(&l), 0) }
         }
         self.u4(g, "u_panel", panel[0], panel[1], panel[2], panel[3]);
-        self.u1(g, "u_radius", panel[3] * 0.5);
+        // A capsule whatever its direction: the radius is half of the thin side.
+        self.u1(g, "u_radius", panel[2].min(panel[3]) * 0.5);
         self.u1(g, "u_scale", scale);
         self.u2(g, "u_sample_shift", sample_shift.0, sample_shift.1);
         self.u3(g, "u_pointer", pointer.0, pointer.1, pointer.2);

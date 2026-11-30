@@ -1,5 +1,13 @@
 //! Layout, parabolic magnification and animations of the dock (pure logic, no Wayland).
 //! Units are LOGICAL pixels unless stated otherwise.
+//!
+//! The layout always works in an abstract space where the dock lies along a horizontal axis `a`
+//! (left to right) and its screen edge is the bottom of the surface (`c` grows towards the edge,
+//! icons magnify towards smaller `c`). `Layout::pos` says which real edge that is; the helpers
+//! `map_pt`, `unmap_pt`, `map_rect` and `map_vec` turn abstract coordinates into surface
+//! coordinates (and back) for the bottom, top, left and right docks. Only the code that talks to
+//! the screen (drawing, pointer, input region, layer-shell) needs them.
+use crate::config::Position;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -71,6 +79,48 @@ pub struct DragState {
     pub origin: Vec<String>,
 }
 
+/// Abstract point `(along, cross)` -> surface point `(x, y)`. `cross_len` is the abstract height
+/// of the surface (`Layout::h`, in the unit of the coordinates).
+pub fn map_pt(pos: Position, (a, c): (f32, f32), cross_len: f32) -> (f32, f32) {
+    match pos {
+        Position::Bottom => (a, c),
+        Position::Top => (a, cross_len - c),
+        Position::Left => (cross_len - c, a),
+        Position::Right => (c, a),
+    }
+}
+
+/// Surface point `(x, y)` -> abstract point `(along, cross)` (inverse of `map_pt`).
+pub fn unmap_pt(pos: Position, (x, y): (f32, f32), cross_len: f32) -> (f32, f32) {
+    match pos {
+        Position::Bottom => (x, y),
+        Position::Top => (x, cross_len - y),
+        Position::Left => (y, cross_len - x),
+        Position::Right => (y, x),
+    }
+}
+
+/// Abstract rectangle `(along, cross, along_len, cross_len)` -> surface rectangle `(x, y, w, h)`.
+pub fn map_rect(pos: Position, r: [f32; 4], cross_len: f32) -> [f32; 4] {
+    let [a, c, la, lc] = r;
+    match pos {
+        Position::Bottom => [a, c, la, lc],
+        Position::Top => [a, cross_len - c - lc, la, lc],
+        Position::Left => [cross_len - c - lc, a, lc, la],
+        Position::Right => [c, a, lc, la],
+    }
+}
+
+/// Abstract displacement `(along, cross)` -> surface displacement.
+pub fn map_vec(pos: Position, (a, c): (f32, f32)) -> (f32, f32) {
+    match pos {
+        Position::Bottom => (a, c),
+        Position::Top => (a, -c),
+        Position::Left => (-c, a),
+        Position::Right => (c, a),
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct PanelGeom {
     pub left: f32,
@@ -81,7 +131,8 @@ pub struct PanelGeom {
 
 pub struct Layout {
     pub slots: Vec<Slot>,
-    /// Logical size of the surface.
+    /// Logical size of the surface in the abstract space: `w` along the dock, `h` across it.
+    /// For a left/right dock the real surface is `h` wide and `w` tall (see `screen_size`).
     pub w: f32,
     pub h: f32,
     pub reveal: f32,
@@ -102,11 +153,14 @@ pub struct Layout {
     pub magnify: bool,
     /// Hide when the pointer leaves (see `config::Settings::auto_hide`); false keeps it visible.
     pub auto_hide: bool,
-    /// Logical width of the monitor: the surface and the magnified dock never exceed it.
+    /// Length of the monitor along the dock (its width, or its height for a left/right dock):
+    /// the surface and the magnified dock never exceed it.
     pub max_w: f32,
     pub drag: Option<DragState>,
     /// Visual offsets (logical px) of slots that just changed place; they decay to zero.
     pub shift: HashMap<String, f32>,
+    /// Screen edge of the dock (see the module docs for the abstract space).
+    pub pos: Position,
 }
 
 impl Layout {
@@ -132,9 +186,24 @@ impl Layout {
             max_w: f32::INFINITY,
             drag: None,
             shift: HashMap::new(),
+            pos: Position::Bottom,
         };
         l.resize_for_slots();
         l
+    }
+
+    /// Size `(width, height)` of the surface on the screen.
+    pub fn screen_size(&self) -> (f32, f32) {
+        if self.pos.is_vertical() {
+            (self.h, self.w)
+        } else {
+            (self.w, self.h)
+        }
+    }
+
+    /// Surface point (pointer position) -> abstract point.
+    pub fn to_abs(&self, p: (f32, f32)) -> (f32, f32) {
+        unmap_pt(self.pos, p, self.h)
     }
 
     /// Peak icon scale in use: 1.0 when magnification is off.
@@ -367,8 +436,8 @@ impl Layout {
         StepResult { busy, start_capture }
     }
 
-    /// Input region `(x, y, w, h)` in logical surface px.
-    /// Rectangles that take the pointer: the bottom hot strip, plus (once it shows) the panel
+    /// Input region `(a, c, along_len, cross_len)` in abstract logical px (`input_rects_screen`
+    /// gives it in surface px). Rectangles that take the pointer: the hot strip at the screen edge, plus (once it shows) the panel
     /// where it physically is right now. Two rects, not their bounding box, so the empty space
     /// beside the panel above the (wider) hot strip does not count as dock.
     pub fn input_rects(&mut self) -> Vec<(i32, i32, i32, i32)> {
@@ -393,6 +462,18 @@ impl Layout {
         let y0 = (top - lift - 6.0).max(0.0).min(h - HOT_H);
         let panel = ((left - 6.0) as i32, y0 as i32, (total + 12.0).ceil() as i32, (h - y0).ceil() as i32);
         vec![panel, hot]
+    }
+
+    /// `input_rects` in surface coordinates (what the compositor is told).
+    pub fn input_rects_screen(&mut self) -> Vec<(i32, i32, i32, i32)> {
+        let (pos, h) = (self.pos, self.h);
+        self.input_rects()
+            .into_iter()
+            .map(|(x, y, w, hh)| {
+                let r = map_rect(pos, [x as f32, y as f32, w as f32, hh as f32], h);
+                (r[0] as i32, r[1] as i32, r[2] as i32, r[3] as i32)
+            })
+            .collect()
     }
 
     fn draggable_indices(&self) -> Vec<usize> {
@@ -537,6 +618,60 @@ mod tests {
     fn settle(l: &mut Layout, now: Instant, steps: usize) {
         for _ in 0..steps {
             l.step(1.0 / 60.0, now, false, false);
+        }
+    }
+
+    #[test]
+    fn every_edge_maps_points_and_rects_consistently() {
+        for pos in Position::ALL {
+            let (w, h) = (400.0, 100.0);
+            let (sw, sh) = if pos.is_vertical() { (h, w) } else { (w, h) };
+            let on_screen = |p: (f32, f32)| p.0 >= 0.0 && p.0 <= sw && p.1 >= 0.0 && p.1 <= sh;
+            for p in [(0.0, 0.0), (400.0, 100.0), (123.0, 7.0), (399.0, 99.0)] {
+                let s = map_pt(pos, p, h);
+                assert!(on_screen(s), "{pos:?} {p:?} -> {s:?}");
+                let back = unmap_pt(pos, s, h);
+                assert!((back.0 - p.0).abs() < 1e-4 && (back.1 - p.1).abs() < 1e-4);
+            }
+            // The edge row (largest cross) lies on the screen edge of the position.
+            let e = map_pt(pos, (50.0, h), h);
+            match pos {
+                Position::Bottom => assert_eq!(e.1, sh),
+                Position::Top => assert_eq!(e.1, 0.0),
+                Position::Left => assert_eq!(e.0, 0.0),
+                Position::Right => assert_eq!(e.0, sw),
+            }
+            // A rect maps to the bounding box of its mapped corners.
+            let r = [30.0, 20.0, 60.0, 40.0];
+            let m = map_rect(pos, r, h);
+            let c0 = map_pt(pos, (r[0], r[1]), h);
+            let c1 = map_pt(pos, (r[0] + r[2], r[1] + r[3]), h);
+            assert!((m[0] - c0.0.min(c1.0)).abs() < 1e-4 && (m[1] - c0.1.min(c1.1)).abs() < 1e-4);
+            assert!((m[2] - (c1.0 - c0.0).abs()).abs() < 1e-4 && (m[3] - (c1.1 - c0.1).abs()).abs() < 1e-4);
+            // Moving towards smaller cross (away from the edge) moves away from the screen edge.
+            let v = map_vec(pos, (0.0, -1.0));
+            let a = map_pt(pos, (50.0, 50.0), h);
+            let b = map_pt(pos, (50.0, 49.0), h);
+            assert_eq!((b.0 - a.0, b.1 - a.1), v);
+        }
+    }
+
+    #[test]
+    fn screen_input_rects_keep_the_hot_strip_on_the_screen_edge() {
+        for pos in Position::ALL {
+            let mut l = typical_layout();
+            l.pos = pos;
+            let (sw, sh) = l.screen_size();
+            let r = l.input_rects_screen();
+            assert_eq!(r.len(), 1);
+            let (x, y, w, h) = r[0];
+            assert!(x >= 0 && y >= 0 && (x + w) as f32 <= sw && (y + h) as f32 <= sh, "{pos:?} {r:?}");
+            match pos {
+                Position::Bottom => assert!(y + h == sh as i32 && h == HOT_H as i32),
+                Position::Top => assert!(y == 0 && h == HOT_H as i32),
+                Position::Left => assert!(x == 0 && w == HOT_H as i32),
+                Position::Right => assert!(x + w == sw as i32 && w == HOT_H as i32),
+            }
         }
     }
 

@@ -18,7 +18,7 @@ journalctl -t glassdock -n 50                # messages from glassdock-launch (c
   the dock's stderr shows the reason.
 - `no views` or an empty `dump`: GlassDock only creates a surface for outputs that exist. Check
   `hyprctl monitors`, and that `GLASSDOCK_OUTPUTS` (if set) contains real output names.
-- It is there but hidden: that is the default. Push the pointer against the bottom edge, in the middle of the screen where the dock sits, or run
+- It is there but hidden: that is the default. Push the pointer against the screen edge the dock is on (the bottom by default), in the middle of the screen where the dock sits, or run
   `glassdockctl reveal all`.
 - **Fullscreen windows hide it.** The dock sits on the `top` layer, below fullscreen windows. That is
   intended.

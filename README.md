@@ -26,7 +26,7 @@ One small Rust binary. No GTK, no Qt, no toolkit: it draws itself with OpenGL ES
   stays readable over a white page and still looks like glass over a wallpaper.
 - **Magnification** like the macOS dock: a cosine bell of up to 1.78x, the capsule widens with the
   icons, a name pill follows the pointer, apps bounce while they launch.
-- **Auto-hide** with a thin hot zone at the bottom of the screen. While the dock is hidden the process does
+- **Auto-hide** with a thin hot zone at the edge of the screen (bottom by default; top, left or right in the settings). While the dock is hidden the process does
   not redraw at all: **0 % CPU** when idle.
 - **Multi-monitor.** One surface per output inside a single process, hot-plug aware, fractional
   scaling aware (`wp-fractional-scale` + `wp-viewporter`), sharp at 1.0x, 1.6x and everything in between.
@@ -106,7 +106,7 @@ wlroots) tool by design.
 ## Install
 
 ```bash
-git clone https://github.com/OWNER/glassdock.git
+git clone https://github.com/RaulSalasSahuquillo/glassdock.git
 cd glassdock
 ./scripts/install.sh
 ```
@@ -177,7 +177,8 @@ open "GlassDock Settings" from your launcher. Changes apply immediately.
 
 | Setting | Default | |
 | --- | --- | --- |
-| Hide automatically | on | The dock slides in at the bottom edge. Off: it stays visible and windows make room for it. |
+| Position on screen | bottom | Bottom, top, left or right edge (`"position"` in `settings.json`). Icons run vertically on the sides and grow away from the edge. |
+| Hide automatically | on | The dock slides in at its screen edge. Off: it stays visible and windows make room for it. |
 | Live glass | on | Hyprland blurs what is behind the dock every frame, so moving content shows through. Needs the `glassdock-live` layer rule from [`config/hyprland.conf.example`](config/hyprland.conf.example). Off: the lensed refraction of a snapshot taken when the dock appears. |
 | Outline follows system colour | off | The glass edge takes the desktop accent: Hyprland's `general:col.active_border` (first and last colour, 45deg gradient), so themes and wallpaper colour sync show on the dock. Re-read on reveal, on config reload and on `glassdockctl color`; fades in 250 ms. Also `"outline_system": true` in `settings.json`. |
 | Magnification | on | Icons grow under the pointer. |
