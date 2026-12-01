@@ -6,6 +6,7 @@ mod accent;
 mod capture;
 mod config;
 mod dock;
+mod effects;
 mod gfx;
 mod i18n;
 mod model;
@@ -251,6 +252,10 @@ struct App {
     refresh_scheduled: bool,
     settings: config::Settings,
     settings_stamp: Option<std::time::SystemTime>,
+    /// A debounced write of `dock-effects.conf` (+ Hyprland reload) is already scheduled.
+    effects_pending: bool,
+    /// When Hyprland was last asked to reload because of the effects file.
+    effects_reloaded: Option<Instant>,
     usage: usage::Usage,
     /// Addresses of the windows already seen, to notice newly opened ones.
     known_windows: HashSet<String>,
@@ -433,6 +438,8 @@ fn main() -> Result<()> {
         refresh_scheduled: false,
         settings,
         settings_stamp: config::Settings::stamp(),
+        effects_pending: false,
+        effects_reloaded: None,
         usage: usage::Usage::load_or_seed(&usage::Usage::default_path()),
         known_windows: HashSet::new(),
         usage_ready: false,
@@ -538,6 +545,8 @@ fn main() -> Result<()> {
 
     app.sync_accent(true, false);
     app.refresh();
+    // Make sure the blur rule file matches the settings (and reload Hyprland once if it did not).
+    app.sync_effects();
     event_loop.run(None, &mut app, |app| {
         if app.quit {
             std::process::exit(0);
@@ -869,6 +878,7 @@ impl App {
                 self.apply_position();
             }
             self.sync_accent(true, true);
+            self.sync_effects();
             // A bigger zoom needs sharper icon textures (and a smaller one frees memory).
             let px = icon_px_for(self.settings.zoom);
             if px != self.icon_px {
@@ -889,6 +899,54 @@ impl App {
         // Showing or hiding for good is an animation the pointer did not start: kick it off.
         for vi in 0..self.views.len() {
             self.request_redraw(vi);
+        }
+    }
+
+    /// Brings `dock-effects.conf` (the blur layer rules) in line with the settings. Cheap when
+    /// nothing differs. The write and the Hyprland reload happen after a debounce, never inline.
+    fn sync_effects(&mut self) {
+        if self.effects_pending || self.hypr.is_none() {
+            return;
+        }
+        let wanted = effects::render(&namespace(), self.settings.blur_dock, self.settings.blur_overview);
+        let disk = std::fs::read_to_string(effects::conf_path()).ok();
+        if effects::plan(disk.as_deref(), &wanted) == effects::Plan::Nothing {
+            return;
+        }
+        self.effects_pending = true;
+        let mut wait = effects::DEBOUNCE;
+        if let Some(t) = self.effects_reloaded {
+            wait = wait.max(effects::MIN_RELOAD_GAP.saturating_sub(t.elapsed()));
+        }
+        let _ = self.loop_handle.insert_source(Timer::from_duration(wait), |_, _, app: &mut App| {
+            app.apply_effects();
+            TimeoutAction::Drop
+        });
+    }
+
+    fn apply_effects(&mut self) {
+        self.effects_pending = false;
+        // Recomputed now: the last toggle wins.
+        let wanted = effects::render(&namespace(), self.settings.blur_dock, self.settings.blur_overview);
+        let path = effects::conf_path();
+        let disk = std::fs::read_to_string(&path).ok();
+        let plan = effects::plan(disk.as_deref(), &wanted);
+        if plan == effects::Plan::Nothing {
+            return;
+        }
+        if let Err(e) = effects::write_atomic(&path, &wanted) {
+            eprintln!("glassdock: cannot write {}: {e}", path.display());
+            return;
+        }
+        if plan == effects::Plan::WriteAndReload {
+            if let Some(h) = self.hypr.clone() {
+                self.effects_reloaded = Some(Instant::now());
+                dbg_log("effects: reload Hyprland");
+                // Off the main loop: a reload takes a moment.
+                std::thread::spawn(move || {
+                    let _ = h.request("/reload");
+                });
+            }
         }
     }
 
@@ -1015,6 +1073,8 @@ impl App {
         let names = self.parser.push(data);
         if names.iter().any(|n| n == "configreloaded") {
             self.sync_accent(true, true);
+            // The rules live in a sourced file, so they survive; this only repairs a file that was deleted or edited.
+            self.sync_effects();
         }
         if names.iter().any(|n| model::EventParser::is_relevant(n)) && !self.refresh_scheduled {
             self.refresh_scheduled = true;

@@ -185,6 +185,8 @@ open "GlassDock Settings" from your launcher. Changes apply immediately.
 | Zoom level | 1.78x | Peak size of the magnification (1.25x to 2x). |
 | Show recommended apps | on | The section described above. |
 | Number of recommended apps | 3 | 1 to 5. |
+| Compositor blur behind the dock | off | Hyprland's own blur under the dock capsule (`"blur_dock"`). See *Compositor effects* below. |
+| Blur in the overview (overview3d) | off | Hyprland's blur under the 3D overview (`"blur_overview"`). See below. |
 
 **Outline colour, how it works.** With the option on, the dock reads the active window border of
 Hyprland (`hyprctl getoption general:col.active_border`: the first and second colour of the
@@ -195,6 +197,27 @@ the panel (first colour bottom-left, second top-right); it replaces part of the 
 instead of adding a neon line, is a little stronger on the lit sides, and a colour that is too dark
 is brightened (hue kept) so it stays visible on dark and bright backdrops. Changes fade over 250 ms;
 nothing polls and nothing redraws while the dock rests.
+
+**Compositor effects.** The two last switches (card "Compositor effects" in the settings window)
+do not use `hyprctl keyword`: changing layer rules live can abort Hyprland 0.53 while layer surfaces
+are mapped. Instead the dock writes the rules into `~/.config/hypr/dock-effects.conf` (atomically,
+only when the content changes), and asks Hyprland for a `reload` after a 600 ms debounce (never
+more than one every 2 s). Add this line to `hyprland.conf`, **after** any `layerrule` that sets
+`blur = off` for `glassdock` (later rules win):
+
+```
+source = ~/.config/hypr/dock-effects.conf
+```
+
+Because the rules live in a sourced file they survive every later reload (themes, `hyprctl reload`).
+The dock checks the file at start and on `configreloaded` (it repairs a deleted file) and only
+reloads Hyprland when the file really changed; with both switches off the file holds only comments.
+The dock rule is `blur = on` with `ignore_alpha = 0.2`: the glass is blurred but the soft shadow
+around it (alpha below that) is left alone, so there is no dark halo. Hyprland has no shadow for
+layer surfaces, so there is nothing to add there. The overview rule is `blur = on, ignore_alpha = 0`;
+since `overview3d` paints an opaque backdrop, it reads `"blur_overview"` from this same
+`settings.json` when it opens and makes that backdrop 80 % opaque so the compositor blur shows
+through. Set `GLASSDOCK_EFFECTS_CONF` to use another path (tests).
 
 They live in `~/.config/glassdock/settings.json`, which you can also edit by hand: the dock notices
 the change within two seconds (or run `glassdockctl reload`).
@@ -227,6 +250,7 @@ and the pinned apps live in a JSON file.
 | `GLASSDOCK_OUTPUTS` | all monitors | Comma-separated monitor names to show the dock on, e.g. `eDP-1,DP-1`. |
 | `GLASSDOCK_PINNED` | `~/.config/glassdock/pinned.json` | Pinned-apps file. |
 | `GLASSDOCK_SETTINGS` | `~/.config/glassdock/settings.json` | Settings file. |
+| `GLASSDOCK_EFFECTS_CONF` | `~/.config/hypr/dock-effects.conf` | Layer-rule file written for the compositor-effects switches. |
 | `GLASSDOCK_USAGE` | `~/.local/state/glassdock/usage.json` | App usage history (recommended apps). |
 | `GLASSDOCK_NAMESPACE` | `glassdock` | Layer-shell namespace, for compositor rules. |
 | `GLASSDOCK_SOCKET` | `$XDG_RUNTIME_DIR/glassdock.sock` | Control socket (`glassdockctl`, the settings window). |
@@ -238,8 +262,9 @@ The full reference, including the Hyprland snippets for monitor layout, is in
 [docs/CONFIGURATION.md](docs/CONFIGURATION.md). Common problems (a white cursor over the dock, a dark
 halo, the dock missing in fullscreen) are covered in [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md).
 
-> **Important:** do not add a Hyprland `layerrule = blur` for the `glassdock` namespace. The dock
-> already refracts its own backdrop; compositor blur would paint a dark halo around it.
+> **Important:** do not add a hand-written Hyprland `layerrule = blur` for the `glassdock` namespace
+> (a plain `blur = on` with no `ignore_alpha` paints a dark halo around the dock). Use the
+> "Compositor blur behind the dock" switch, which writes the rule with a suitable `ignore_alpha`.
 
 ## Performance
 

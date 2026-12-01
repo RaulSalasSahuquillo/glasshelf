@@ -77,7 +77,7 @@ const XKB_MOD_CONTROL: u32 = 1 << 2;
 // ---------------------------------------------------------------------------------------------
 
 const WIN_W: f32 = 560.0;
-const WIN_H: f32 = 724.0;
+const WIN_H: f32 = 896.0;
 /// Matches Hyprland's `decoration:rounding` on this setup: the compositor blurs (and clips) the
 /// window with that radius, a larger one would leave blurred corners poking out of the glass.
 const WIN_RADIUS: f32 = 12.0;
@@ -174,9 +174,11 @@ enum Ctl {
     PosTop,
     PosLeft,
     PosRight,
+    BlurDock,
+    BlurOverview,
 }
 
-const CTL_COUNT: usize = 14;
+const CTL_COUNT: usize = 16;
 const ALL_CTLS: [Ctl; CTL_COUNT] = [
     Ctl::Close,
     Ctl::Magnification,
@@ -192,6 +194,8 @@ const ALL_CTLS: [Ctl; CTL_COUNT] = [
     Ctl::PosTop,
     Ctl::PosLeft,
     Ctl::PosRight,
+    Ctl::BlurDock,
+    Ctl::BlurOverview,
 ];
 
 impl Ctl {
@@ -230,7 +234,9 @@ const ROW_ZOOM: usize = 5;
 const ROW_REC: usize = 6;
 const ROW_COUNT: usize = 7;
 const ROW_CLEAR: usize = 8;
-const ROW_N: usize = 9;
+const ROW_BLUR_DOCK: usize = 9;
+const ROW_BLUR_OV: usize = 10;
+const ROW_N: usize = 11;
 const ROW_HEIGHTS: [f32; ROW_N] = [
     ROW_PLAIN_H,
     ROW_HINT_H,
@@ -241,17 +247,19 @@ const ROW_HEIGHTS: [f32; ROW_N] = [
     ROW_HINT_H,
     ROW_PLAIN_H,
     ROW_BTN_H,
+    ROW_HINT_H,
+    ROW_HINT_H,
 ];
 /// (first row, number of rows) of each card.
-const SECTIONS: [(usize, usize); 2] = [(ROW_POS, 6), (ROW_REC, 3)];
+const SECTIONS: [(usize, usize); 3] = [(ROW_POS, 6), (ROW_REC, 3), (ROW_BLUR_DOCK, 2)];
 
 #[derive(Clone, Debug, PartialEq)]
 struct Layout {
     w: f32,
     h: f32,
     close: Rect,
-    heads: [Rect; 2],
-    cards: [Rect; 2],
+    heads: [Rect; 3],
+    cards: [Rect; 3],
     rows: [Rect; ROW_N],
     footer_y: f32,
 }
@@ -263,8 +271,8 @@ impl Layout {
         let cw = (w - 2.0 * SIDE_MIN).clamp(0.0, CARD_MAX_W);
         let cx = ((w - cw) * 0.5).max(0.0);
         let mut y = TITLE_H;
-        let mut heads = [Rect::default(); 2];
-        let mut cards = [Rect::default(); 2];
+        let mut heads = [Rect::default(); 3];
+        let mut cards = [Rect::default(); 3];
         let mut rows = [Rect::default(); ROW_N];
         for (si, &(first, n)) in SECTIONS.iter().enumerate() {
             heads[si] = Rect::new(cx, y, cw, SEC_HEAD_H);
@@ -438,6 +446,12 @@ fn hit_test(l: &Layout, en: &Enabled, x: f32, y: f32) -> Option<Ctl> {
     if l.rows[ROW_OUTLINE].contains(x, y) {
         return Some(Ctl::OutlineSystem);
     }
+    if l.rows[ROW_BLUR_DOCK].contains(x, y) {
+        return Some(Ctl::BlurDock);
+    }
+    if l.rows[ROW_BLUR_OV].contains(x, y) {
+        return Some(Ctl::BlurOverview);
+    }
     if l.rows[ROW_MAG].contains(x, y) {
         return Some(Ctl::Magnification);
     }
@@ -467,6 +481,8 @@ fn activate(s: &mut Settings, c: Ctl) -> bool {
         Ctl::AutoHide => s.auto_hide = !s.auto_hide,
         Ctl::LiveGlass => s.live_glass = !s.live_glass,
         Ctl::OutlineSystem => s.outline_system = !s.outline_system,
+        Ctl::BlurDock => s.blur_dock = !s.blur_dock,
+        Ctl::BlurOverview => s.blur_overview = !s.blur_overview,
         Ctl::Magnification => s.magnification = !s.magnification,
         Ctl::Recommended => s.recommended = !s.recommended,
         Ctl::Minus => s.recommended_count = step_count(s.recommended_count, -1),
@@ -743,7 +759,7 @@ struct Anims {
     hover: [f32; CTL_COUNT],
     press: [f32; CTL_COUNT],
     /// Slide position of the toggles: magnification, recommended, auto-hide, live glass, system outline.
-    on: [f32; 5],
+    on: [f32; 7],
     /// 1 = enabled: zoom row, count row, minus, plus.
     en: [f32; 4],
     cleared: f32,
@@ -752,7 +768,7 @@ struct Anims {
 struct Targets {
     hover: [f32; CTL_COUNT],
     press: [f32; CTL_COUNT],
-    on: [f32; 5],
+    on: [f32; 7],
     en: [f32; 4],
     cleared: f32,
 }
@@ -777,6 +793,8 @@ fn targets(ui: &Ui) -> Targets {
             f(ui.s.auto_hide),
             f(ui.s.live_glass),
             f(ui.s.outline_system),
+            f(ui.s.blur_dock),
+            f(ui.s.blur_overview),
         ],
         en: [
             f(en.zoom),
@@ -818,7 +836,7 @@ impl Anims {
             // Faster in than out would feel jumpy; a single time constant is enough.
             go(&mut self.press[i], t.press[i], 0.045);
         }
-        for i in 0..5 {
+        for i in 0..7 {
             // About 4 time constants = the 150-200 ms slide of the brief.
             go(&mut self.on[i], t.on[i], 0.045);
         }
@@ -861,6 +879,8 @@ fn parse_ctl(s: &str) -> Option<Ctl> {
         "11" | "top" => Some(Ctl::PosTop),
         "12" | "left" => Some(Ctl::PosLeft),
         "13" | "right" => Some(Ctl::PosRight),
+        "14" | "blurdock" => Some(Ctl::BlurDock),
+        "15" | "bluroverview" => Some(Ctl::BlurOverview),
         _ => None,
     }
 }
@@ -1425,7 +1445,7 @@ impl Renderer {
 
         // Section headers.
         let head_col = with_alpha(rgb(TEXT), 0.62);
-        for (i, msg) in [Msg::SecAppearance, Msg::SecRecommended].into_iter().enumerate() {
+        for (i, msg) in [Msg::SecAppearance, Msg::SecRecommended, Msg::SecEffects].into_iter().enumerate() {
             let h = &l.heads[i];
             self.text(
                 cv,
@@ -1450,6 +1470,8 @@ impl Renderer {
             (ROW_ZOOM, Msg::Zoom, None, dim(an.en[0])),
             (ROW_REC, Msg::ShowRecommended, Some(Msg::ShowRecommendedHint), 1.0),
             (ROW_COUNT, Msg::RecommendedCount, None, dim(an.en[1])),
+            (ROW_BLUR_DOCK, Msg::BlurDock, Some(Msg::BlurDockHint), 1.0),
+            (ROW_BLUR_OV, Msg::BlurOverview, Some(Msg::BlurOverviewHint), 1.0),
         ];
         for (ri, label, hint, dm) in rows {
             let row = l.rows[ri];
@@ -1510,6 +1532,8 @@ impl Renderer {
         self.draw_toggle(cv, &l.rows[ROW_OUTLINE], an.on[4], Ctl::OutlineSystem, an, 1.0);
         self.draw_toggle(cv, &l.rows[ROW_MAG], an.on[0], Ctl::Magnification, an, 1.0);
         self.draw_toggle(cv, &l.rows[ROW_REC], an.on[1], Ctl::Recommended, an, 1.0);
+        self.draw_toggle(cv, &l.rows[ROW_BLUR_DOCK], an.on[5], Ctl::BlurDock, an, 1.0);
+        self.draw_toggle(cv, &l.rows[ROW_BLUR_OV], an.on[6], Ctl::BlurOverview, an, 1.0);
 
         // Zoom slider and its value.
         let zr = l.rows[ROW_ZOOM];
@@ -2644,6 +2668,16 @@ mod tests {
         assert_eq!(hit_test(&l, &en, t.cx(), t.cy()), Some(Ctl::OutlineSystem));
         assert_eq!(hit_test(&l, &en, orow.x + 30.0, orow.y - 1.0), Some(Ctl::LiveGlass));
         assert_eq!(hit_test(&l, &en, orow.x + 30.0, orow.bottom() + 1.0), Some(Ctl::Magnification));
+        // The compositor-effects card: each row toggles its own option.
+        for (row, ctl) in [(ROW_BLUR_DOCK, Ctl::BlurDock), (ROW_BLUR_OV, Ctl::BlurOverview)] {
+            let t = toggle_track(&l.rows[row]);
+            assert_eq!(hit_test(&l, &en, t.cx(), t.cy()), Some(ctl));
+        }
+        let mut s2 = Settings::default();
+        assert!(activate(&mut s2, Ctl::BlurDock) && s2.blur_dock && !s2.blur_overview);
+        assert!(activate(&mut s2, Ctl::BlurOverview) && s2.blur_overview);
+        assert!(activate(&mut s2, Ctl::BlurDock) && !s2.blur_dock && s2.blur_overview);
+        assert!(l.rows[ROW_BLUR_OV].bottom() <= WIN_H, "the new card fits in the window");
         assert_eq!(hit_test(&l, &en, l.close.cx(), l.close.cy()), Some(Ctl::Close));
         assert_eq!(hit_test(&l, &en, 280.0, 20.0), None, "the title area is not a control");
         let (m, _, p) = stepper(&l.rows[ROW_COUNT]);
@@ -2848,7 +2882,7 @@ mod tests {
     fn separators_sit_between_rows_of_one_card() {
         let l = lay();
         let seps = l.separators();
-        assert_eq!(seps.len(), 7);
+        assert_eq!(seps.len(), 8);
         for s in seps {
             assert!(l.cards.iter().any(|c| s.y > c.y && s.bottom() < c.bottom()));
         }

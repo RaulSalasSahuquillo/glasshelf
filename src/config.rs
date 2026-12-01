@@ -71,6 +71,11 @@ pub struct Settings {
     pub recommended: bool,
     /// How many recommended apps at most (`RECOMMENDED_MIN..=RECOMMENDED_MAX`).
     pub recommended_count: u32,
+    /// Hyprland's own blur (with its shadow) behind the dock. Applied through the rule file
+    /// `~/.config/hypr/dock-effects.conf`, see `effects.rs`.
+    pub blur_dock: bool,
+    /// Hyprland's blur behind the 3D overview (`overview3d` layer). Same mechanism.
+    pub blur_overview: bool,
 }
 
 impl Default for Settings {
@@ -84,6 +89,8 @@ impl Default for Settings {
             outline_system: false,
             recommended: true,
             recommended_count: RECOMMENDED_DEFAULT,
+            blur_dock: false,
+            blur_overview: false,
         }
     }
 }
@@ -142,6 +149,12 @@ impl Settings {
             }
             if let Some(n) = o.get("recommended_count").and_then(|v| v.as_u64()) {
                 s.recommended_count = n.min(u32::MAX as u64) as u32;
+            }
+            if let Some(b) = o.get("blur_dock").and_then(|v| v.as_bool()) {
+                s.blur_dock = b;
+            }
+            if let Some(b) = o.get("blur_overview").and_then(|v| v.as_bool()) {
+                s.blur_overview = b;
             }
         }
         s.clamp();
@@ -308,6 +321,16 @@ mod tests {
     }
 
     #[test]
+    fn compositor_blur_options_default_off_and_read_their_keys() {
+        let d = tmp("blur");
+        assert!(!Settings::default().blur_dock && !Settings::default().blur_overview);
+        std::fs::write(d.join("a.json"), r#"{ "blur_dock": true, "blur_overview": "yes" }"#).unwrap();
+        let s = Settings::load_from(&d.join("a.json"));
+        assert!(s.blur_dock, "valid key");
+        assert!(!s.blur_overview, "wrong type: default");
+    }
+
+    #[test]
     fn partial_file_keeps_other_defaults() {
         let d = tmp("partial");
         std::fs::write(d.join("s.json"), r#"{ "recommended": false }"#).unwrap();
@@ -348,6 +371,8 @@ mod tests {
             outline_system: true,
             recommended: false,
             recommended_count: 2,
+            blur_dock: true,
+            blur_overview: true,
         };
         s.save_to(&p).unwrap();
         assert_eq!(Settings::load_from(&p), s);

@@ -54,6 +54,11 @@ pub enum Msg {
     RecommendedCount,
     ClearHistory,
     HistoryCleared,
+    SecEffects,
+    BlurDock,
+    BlurDockHint,
+    BlurOverview,
+    BlurOverviewHint,
 }
 
 /// Picks a language from a locale string such as `es_ES.UTF-8`.
@@ -130,6 +135,11 @@ pub fn translate(lang: Lang, msg: Msg) -> &'static str {
         (Lang::En, Msg::RecommendedCount) => "Number of recommended apps",
         (Lang::En, Msg::ClearHistory) => "Clear usage history",
         (Lang::En, Msg::HistoryCleared) => "History cleared",
+        (Lang::En, Msg::SecEffects) => "Compositor effects",
+        (Lang::En, Msg::BlurDock) => "Compositor blur behind the dock",
+        (Lang::En, Msg::BlurDockHint) => "Hyprland blurs what is behind the dock for real",
+        (Lang::En, Msg::BlurOverview) => "Blur in the overview (overview3d)",
+        (Lang::En, Msg::BlurOverviewHint) => "Hyprland blurs the desktop behind the 3D overview",
         (Lang::Es, Msg::NewWindow) => "Nueva ventana",
         (Lang::Es, Msg::MinimizeOne) => "Minimizar",
         (Lang::Es, Msg::MinimizeAll) => "Minimizar todas",
@@ -168,6 +178,11 @@ pub fn translate(lang: Lang, msg: Msg) -> &'static str {
         (Lang::Es, Msg::RecommendedCount) => "Número de apps recomendadas",
         (Lang::Es, Msg::ClearHistory) => "Borrar historial de uso",
         (Lang::Es, Msg::HistoryCleared) => "Historial borrado",
+        (Lang::Es, Msg::SecEffects) => "Efectos del compositor",
+        (Lang::Es, Msg::BlurDock) => "Desenfoque del compositor en el dock",
+        (Lang::Es, Msg::BlurDockHint) => "Hyprland difumina de verdad lo que hay detrás del dock",
+        (Lang::Es, Msg::BlurOverview) => "Desenfoque en la vista general (overview3d)",
+        (Lang::Es, Msg::BlurOverviewHint) => "Hyprland difumina el escritorio detrás de la vista general 3D",
     }
 }
 
@@ -175,7 +190,7 @@ pub fn translate(lang: Lang, msg: Msg) -> &'static str {
 mod tests {
     use super::*;
 
-    const ALL: [Msg; 36] = [
+    const ALL: [Msg; 41] = [
         Msg::NewWindow,
         Msg::MinimizeOne,
         Msg::MinimizeAll,
@@ -212,6 +227,11 @@ mod tests {
         Msg::RecommendedCount,
         Msg::ClearHistory,
         Msg::HistoryCleared,
+        Msg::SecEffects,
+        Msg::BlurDock,
+        Msg::BlurDockHint,
+        Msg::BlurOverview,
+        Msg::BlurOverviewHint,
     ];
 
     #[test]
