@@ -4,9 +4,21 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 adheres to [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.8.0] - 2026-12-05
 
 ### Added
+- Window hover previews: hovering an open app in the dock shows live rounded thumbnails of its
+  windows via `hyprland-toplevel-export-v1` (across any workspace), with click-to-focus and a
+  per-window `×` close button. Toggled in the settings window (`"window_preview"` in `settings.json`)
+  and accessible via `glassdockctl preview`.
+- Compositor blur toggles for the dock and the 3D overview (`"blur_dock"`, `"blur_overview"`),
+  written atomically to `~/.config/hypr/dock-effects.conf`.
+- Outline accent colour option (`"outline_system"`): tints the glass rim along Hyprland's active
+  window border gradient (`general:col.active_border`), with `glassdockctl color` live refresh.
+- Automatic `.desktop` and icon-theme hot detection without restarting the dock.
+- Hide automatically (`"auto_hide"`) and Live glass (`"live_glass"`) toggles, plus zoom up to 5x.
+- Precompiled release packaging (`scripts/package-release.sh`) with multi-size `hicolor` PNG + SVG
+  app icons so "GlassDock Settings" registers as a desktop app immediately after `./install.sh`.
 - Dock position: bottom (default), top, left or right, chosen in the settings window
   (`"position"` in `settings.json`) and applied live. Side docks lay the icons out vertically;
   magnification, labels, menus, drag and the glass all follow the edge.

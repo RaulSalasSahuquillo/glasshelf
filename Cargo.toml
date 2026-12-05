@@ -1,6 +1,6 @@
 [package]
 name = "glassdock"
-version = "0.1.0"
+version = "0.8.0"
 edition = "2021"
 description = "A liquid-glass dock for Hyprland with macOS-style magnification (GLES 3, wlr-layer-shell, Rust)"
 license = "MIT"

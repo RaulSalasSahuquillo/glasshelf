@@ -1,21 +1,21 @@
 #!/usr/bin/env bash
-# GlassDock installer.
+# GlassDock installer (works both from a precompiled release .tar.gz and from the git repository).
 #
-# Builds the dock from source and installs it for the current user. It never touches your
-# Hyprland configuration unless you pass --autostart.
+# It never touches your Hyprland configuration unless you pass --autostart.
 #
-#   ./scripts/install.sh                 build + install into ~/.local
-#   ./scripts/install.sh --autostart     ... and add `exec-once = glassdock-launch` to hyprland.conf
-#   ./scripts/install.sh --prefix /usr/local     (needs write access to the prefix)
+#   ./install.sh                         install from a release archive into ~/.local
+#   ./scripts/install.sh                 build from source + install into ~/.local
+#   ./install.sh --autostart             ... and add `exec-once = glassdock-launch` to hyprland.conf
+#   ./install.sh --prefix /usr/local     (needs write access to the prefix)
 #   ./scripts/install.sh --no-build      reuse an existing target/release/glassdock
 #
 # Installed files:
-#   <prefix>/bin/glassdock          the dock
-#   <prefix>/bin/glassdock-launch   launcher that keeps it alive (use this in exec-once)
-#   <prefix>/bin/glassdockctl       control tool
-#   <prefix>/share/glassdock/       examples (Hyprland snippet, pinned.json)
-#   <prefix>/share/applications/glassdock-settings.desktop   the settings app (shows in app launchers)
-#   <prefix>/share/icons/hicolor/scalable/apps/glassdock.svg its icon
+#   <prefix>/bin/glassdock                                      the dock & settings binary
+#   <prefix>/bin/glassdock-launch                               supervisor (use this in exec-once)
+#   <prefix>/bin/glassdockctl                                   control tool
+#   <prefix>/share/glassdock/                                   examples (Hyprland snippet, pinned.json)
+#   <prefix>/share/applications/glassdock-settings.desktop      desktop app entry ("GlassDock Settings")
+#   <prefix>/share/icons/hicolor/{scalable,*x*}/apps/glassdock.* app logo (SVG + PNG sizes)
 
 set -euo pipefail
 
@@ -24,7 +24,7 @@ do_build=1
 autostart=0
 hypr_conf="${XDG_CONFIG_HOME:-$HOME/.config}/hypr/hyprland.conf"
 
-usage() { sed -n '2,19p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,18p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 info()  { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
 warn()  { printf '\033[1;33mwarning:\033[0m %s\n' "$*" >&2; }
 die()   { printf '\033[1;31merror:\033[0m %s\n' "$*" >&2; exit 1; }
@@ -40,12 +40,24 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 
-repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [ -f "$script_dir/Cargo.toml" ]; then
+    repo="$script_dir"
+elif [ -f "$script_dir/../Cargo.toml" ]; then
+    repo="$(cd "$script_dir/.." && pwd)"
+else
+    repo="$script_dir"
+fi
 case "$prefix" in /*) ;; *) prefix="$PWD/$prefix" ;; esac   # absolute, before we change directory
 cd "$repo"
 
+prebuilt=0
+if [ -x "$repo/bin/glassdock" ] && [ ! -f "$repo/Cargo.toml" ]; then
+    prebuilt=1
+fi
+
 # sanity checks
-if [ "$do_build" -eq 1 ]; then
+if [ "$prebuilt" -eq 0 ] && [ "$do_build" -eq 1 ]; then
     command -v cargo >/dev/null 2>&1 || die "cargo not found. Install Rust: https://rustup.rs"
 fi
 
@@ -57,18 +69,26 @@ check_lib() {
         *) warn "runtime library $1 not found ($2)" ;;
     esac
 }
-check_lib libEGL.so.1        "install your distribution's libegl / mesa packages"
+check_lib libEGL.so.1         "install your distribution's libegl / mesa packages"
 check_lib libwayland-egl.so.1 "install libwayland-egl1 (Debian/Ubuntu) or wayland (Arch)"
-command -v rofi  >/dev/null 2>&1 || warn "rofi not found: the '+' button (add an app) will not work"
-command -v gio   >/dev/null 2>&1 || warn "gio not found (libglib2.0-bin / glib2): apps cannot be launched from the dock"
+command -v rofi    >/dev/null 2>&1 || warn "rofi not found: the '+' button (add an app) will not work"
+command -v gio     >/dev/null 2>&1 || warn "gio not found (libglib2.0-bin / glib2): apps cannot be launched from the dock"
 command -v hyprctl >/dev/null 2>&1 || warn "hyprctl not found: GlassDock needs Hyprland to know about your windows"
 
-# build 
-if [ "$do_build" -eq 1 ]; then
-    info "Building (release)..."
-    cargo build --release --locked
+# locate or build binaries
+if [ "$prebuilt" -eq 1 ]; then
+    bin="$repo/bin/glassdock"
+    launch_src="$repo/bin/glassdock-launch"
+    ctl_src="$repo/bin/glassdockctl"
+else
+    if [ "$do_build" -eq 1 ]; then
+        info "Building (release)..."
+        cargo build --release --locked
+    fi
+    bin="${CARGO_TARGET_DIR:-$repo/target}/release/glassdock"
+    launch_src="$repo/scripts/glassdock-launch"
+    ctl_src="$repo/scripts/glassdockctl"
 fi
-bin="${CARGO_TARGET_DIR:-$repo/target}/release/glassdock"
 [ -x "$bin" ] || die "binary not found at $bin (build failed, or use a different CARGO_TARGET_DIR)"
 
 # install
@@ -76,12 +96,12 @@ info "Installing into $prefix"
 install -d "$prefix/bin" "$prefix/share/glassdock"
 install -m 755 "$bin"                       "$prefix/bin/glassdock.new"
 mv -f "$prefix/bin/glassdock.new"           "$prefix/bin/glassdock"
-install -m 755 scripts/glassdock-launch     "$prefix/bin/glassdock-launch"
-install -m 755 scripts/glassdockctl         "$prefix/bin/glassdockctl"
+install -m 755 "$launch_src"                "$prefix/bin/glassdock-launch"
+install -m 755 "$ctl_src"                   "$prefix/bin/glassdockctl"
 install -m 644 config/hyprland.conf.example "$prefix/share/glassdock/hyprland.conf.example"
 install -m 644 config/pinned.example.json   "$prefix/share/glassdock/pinned.example.json"
 
-# The settings app: a launcher entry (so it shows up in rofi, the dock's "+" picker, ...) and its icon.
+# The settings app: a launcher entry (so it shows up in rofi, app menus, the dock's "+" picker, ...) and its icons.
 install -d "$prefix/share/applications" "$prefix/share/icons/hicolor/scalable/apps"
 # Exec= needs quoting rules of the Desktop Entry spec: `%` is doubled, a path with spaces or shell
 # characters is double-quoted, and characters that cannot be expressed safely are refused.
@@ -101,7 +121,27 @@ while IFS= read -r line || [ -n "$line" ]; do
     printf '%s\n' "$line"
 done < share/applications/glassdock-settings.desktop > "$prefix/share/applications/glassdock-settings.desktop"
 chmod 644 "$prefix/share/applications/glassdock-settings.desktop"
+
 install -m 644 share/icons/hicolor/scalable/apps/glassdock.svg "$prefix/share/icons/hicolor/scalable/apps/glassdock.svg"
+for sz in 16 24 32 48 64 128 256 512; do
+    png_src="share/icons/hicolor/${sz}x${sz}/apps/glassdock.png"
+    if [ -f "$png_src" ]; then
+        install -d "$prefix/share/icons/hicolor/${sz}x${sz}/apps"
+        install -m 644 "$png_src" "$prefix/share/icons/hicolor/${sz}x${sz}/apps/glassdock.png"
+    fi
+done
+
+# Refresh desktop and icon caches so "GlassDock Settings" appears with its logo immediately.
+if [ ! -f "$prefix/share/icons/hicolor/index.theme" ] && [ -f /usr/share/icons/hicolor/index.theme ]; then
+    install -m 644 /usr/share/icons/hicolor/index.theme "$prefix/share/icons/hicolor/index.theme"
+fi
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+    gtk-update-icon-cache -f -t "$prefix/share/icons/hicolor" >/dev/null 2>&1 || true
+fi
+if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database "$prefix/share/applications" >/dev/null 2>&1 || true
+fi
+touch "$prefix/share/applications" "$prefix/share/icons/hicolor" 2>/dev/null || true
 
 case ":${XDG_DATA_DIRS:-/usr/local/share:/usr/share}:${XDG_DATA_HOME:-$HOME/.local/share}:" in
     *":$prefix/share:"*) ;;
@@ -113,7 +153,7 @@ case ":$PATH:" in
     *) warn "$prefix/bin is not in your PATH; use absolute paths in hyprland.conf or add it to PATH" ;;
 esac
 
-#optional autostart
+# optional autostart
 launch="$prefix/bin/glassdock-launch"
 line="exec-once = $launch"
 if [ "$autostart" -eq 1 ]; then
@@ -123,7 +163,7 @@ if [ "$autostart" -eq 1 ]; then
     else
         backup="$hypr_conf.glassdock-backup-$(date +%Y%m%d-%H%M%S)"
         cp -p "$hypr_conf" "$backup"
-        printf '\n# GlassDock (added by scripts/install.sh)\n%s\n' "$line" >> "$hypr_conf"
+        printf '\n# GlassDock (added by install.sh)\n%s\n' "$line" >> "$hypr_conf"
         info "Added autostart to $hypr_conf (backup: $backup)"
     fi
 fi
@@ -138,7 +178,7 @@ Start it now (from inside your Hyprland session):
 Start it with Hyprland - add this line to your hyprland.conf (or re-run with --autostart):
     $line
 
-Settings: right-click the "+" button of the dock and choose "Dock settings...", or run
+Settings: open "GlassDock Settings" from your app launcher, right-click the "+" button of the dock, or run
     $prefix/bin/glassdock settings
 
 More options (monitor layout, minimize keybinds, ...): $prefix/share/glassdock/hyprland.conf.example

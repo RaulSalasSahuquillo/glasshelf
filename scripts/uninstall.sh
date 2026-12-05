@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# GlassDock uninstaller. Removes the installed binaries and examples.
+# GlassDock uninstaller. Removes the installed binaries, desktop entry, icons and examples.
 #
-#   ./scripts/uninstall.sh                  remove from ~/.local
-#   ./scripts/uninstall.sh --prefix /usr/local
-#   ./scripts/uninstall.sh --purge          also delete your data: ~/.config/glassdock (settings,
-#                                           pinned apps) and ~/.local/state/glassdock (usage history)
+#   ./uninstall.sh                  remove from ~/.local
+#   ./uninstall.sh --prefix /usr/local
+#   ./uninstall.sh --purge          also delete your data: ~/.config/glassdock (settings,
+#                                   pinned apps) and ~/.local/state/glassdock (usage history)
 #
 # It does not edit hyprland.conf: remove the `exec-once = ...glassdock-launch` line yourself.
 
@@ -28,7 +28,19 @@ fi
 
 rm -f "$prefix/bin/glassdock" "$prefix/bin/glassdock-launch" "$prefix/bin/glassdockctl"
 rm -rf "$prefix/share/glassdock"
-rm -f "$prefix/share/applications/glassdock-settings.desktop" "$prefix/share/icons/hicolor/scalable/apps/glassdock.svg"
+rm -f "$prefix/share/applications/glassdock-settings.desktop"
+rm -f "$prefix/share/icons/hicolor/scalable/apps/glassdock.svg"
+for sz in 16 24 32 48 64 128 256 512; do
+    rm -f "$prefix/share/icons/hicolor/${sz}x${sz}/apps/glassdock.png"
+done
+
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+    gtk-update-icon-cache -f -t "$prefix/share/icons/hicolor" >/dev/null 2>&1 || true
+fi
+if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database "$prefix/share/applications" >/dev/null 2>&1 || true
+fi
+
 echo "Removed GlassDock from $prefix"
 
 if [ "$purge" -eq 1 ]; then
