@@ -54,7 +54,8 @@ and numbers are clamped to their range:
 | `auto_hide` | `true` | | Hide the dock until the pointer touches its screen edge. `false` keeps it visible and reserves its thickness (78 px) on that edge so windows are not placed under it. |
 | `live_glass` | `true` | | The compositor blurs the backdrop every frame (needs the `glassdock-live` layer rule with `blur = on` and `ignore_alpha = 0.18`); moving content shows through the glass. `false`: refracted snapshot, captured whenever the dock appears. A smaller `decoration:blur:size` (e.g. 4 with 2 passes) keeps more detail visible. |
 | `magnification` | `true` | | Icons grow under the pointer. |
-| `zoom` | `1.78` | 1.25 to 2.0 | Peak magnification. A lower value also makes the dock surface shorter. |
+| `zoom` | `1.78` | 1.25 to 5.0 | Peak magnification. A lower value also makes the dock surface shorter. |
+| `window_preview` | `true` | | Show live window thumbnails when hovering over an open app in the dock. |
 | `recommended` | `true` | | Show the recommended apps after the divider. |
 | `recommended_count` | `3` | 1 to 5 | How many of them. |
 

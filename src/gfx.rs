@@ -118,6 +118,30 @@ void main() {
 }
 "#;
 
+pub const THUMB_FRAG: &str = r#"#version 300 es
+precision highp float;
+precision highp sampler2D;
+uniform sampler2D u_tex;
+uniform vec4 u_clip;    // clip rect x, y, w, h (device px)
+uniform float u_radius; // corner radius (device px)
+uniform float u_alpha;  // 0..1 opacity
+in vec2 v_px;
+in vec2 v_uv;
+out vec4 o_color;
+float sd_round_box(vec2 p, vec2 b, float r) {
+    vec2 q = abs(p) - b + r;
+    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+}
+void main() {
+    vec2 c = u_clip.xy + u_clip.zw * 0.5;
+    float r = min(u_radius, min(u_clip.z, u_clip.w) * 0.5);
+    float d = sd_round_box(v_px - c, u_clip.zw * 0.5, r);
+    float cov = clamp(0.5 - d, 0.0, 1.0);
+    vec4 t = texture(u_tex, v_uv);
+    o_color = t * (cov * u_alpha);
+}
+"#;
+
 pub const SHAPE_FRAG: &str = r#"#version 300 es
 precision highp float;
 uniform vec4 u_rect;       // x, y, w, h (px)
@@ -213,6 +237,7 @@ pub struct Gfx {
     pub glass: Prog,
     pub shape: Prog,
     pub tex: Prog,
+    pub thumb: Prog,
     pub glass_is_fallback: bool,
 }
 
@@ -272,6 +297,7 @@ impl Gfx {
         };
         let shape = compile(&gl, VERT, SHAPE_FRAG)?;
         let tex = compile(&gl, VERT, TEX_FRAG)?;
+        let thumb = compile(&gl, VERT, THUMB_FRAG)?;
         let mut glass_is_fallback = false;
         let glass = match (glass_vs, glass_fs) {
             (Some(vs), Some(fs)) => match compile(&gl, vs, fs) {
@@ -294,6 +320,7 @@ impl Gfx {
             glass,
             shape,
             tex,
+            thumb,
             glass_is_fallback,
         })
     }
@@ -388,6 +415,43 @@ impl Gfx {
             rect[1],
             rect[0] + rect[2],
             rect[1] + rect[3],
+            [0.0, 0.0, 1.0, 1.0],
+        );
+    }
+
+    /// Premultiplied RGBA texture drawn over `img_rect` and clipped to `clip_rect` with rounded corners.
+    pub fn rounded_texture(
+        &self,
+        surf: (f32, f32),
+        t: &Tex,
+        img_rect: [f32; 4],
+        clip_rect: [f32; 4],
+        radius: f32,
+        alpha: f32,
+    ) {
+        self.use_prog(&self.thumb, surf);
+        unsafe {
+            self.gl.active_texture(glow::TEXTURE0);
+            self.gl.bind_texture(glow::TEXTURE_2D, Some(t.id));
+        }
+        if let Some(l) = self.thumb.loc(&self.gl, "u_tex") {
+            unsafe { self.gl.uniform_1_i32(Some(&l), 0) }
+        }
+        self.u4(
+            &self.thumb,
+            "u_clip",
+            clip_rect[0],
+            clip_rect[1],
+            clip_rect[2],
+            clip_rect[3],
+        );
+        self.u1(&self.thumb, "u_radius", radius);
+        self.u1(&self.thumb, "u_alpha", alpha.clamp(0.0, 1.0));
+        self.quad(
+            img_rect[0],
+            img_rect[1],
+            img_rect[0] + img_rect[2],
+            img_rect[1] + img_rect[3],
             [0.0, 0.0, 1.0, 1.0],
         );
     }

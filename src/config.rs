@@ -41,7 +41,9 @@ impl Position {
 
     /// Parses the stored value (case-insensitive); anything else is `None`.
     pub fn parse(s: &str) -> Option<Position> {
-        Position::ALL.into_iter().find(|p| p.as_str().eq_ignore_ascii_case(s.trim()))
+        Position::ALL
+            .into_iter()
+            .find(|p| p.as_str().eq_ignore_ascii_case(s.trim()))
     }
 
     /// The dock runs along the screen's vertical axis (left or right edge).
@@ -64,6 +66,8 @@ pub struct Settings {
     pub magnification: bool,
     /// Peak icon scale of the magnification (`ZOOM_MIN..=ZOOM_MAX`).
     pub zoom: f32,
+    /// Show live window thumbnails when hovering over an open app in the dock.
+    pub window_preview: bool,
     /// The outline (edge ring) of the glass takes the desktop accent colour: Hyprland's active
     /// window border (`general:col.active_border`), so it follows themes and wallpaper sync.
     pub outline_system: bool,
@@ -86,6 +90,7 @@ impl Default for Settings {
             live_glass: true,
             magnification: true,
             zoom: ZOOM_DEFAULT,
+            window_preview: true,
             outline_system: false,
             recommended: true,
             recommended_count: RECOMMENDED_DEFAULT,
@@ -140,6 +145,9 @@ impl Settings {
             }
             if let Some(z) = o.get("zoom").and_then(|v| v.as_f64()) {
                 s.zoom = z as f32;
+            }
+            if let Some(b) = o.get("window_preview").and_then(|v| v.as_bool()) {
+                s.window_preview = b;
             }
             if let Some(b) = o.get("outline_system").and_then(|v| v.as_bool()) {
                 s.outline_system = b;
@@ -294,11 +302,17 @@ mod tests {
         let d = tmp("outline");
         assert!(!Settings::default().outline_system);
         std::fs::write(d.join("a.json"), r#"{ "zoom": 2.0 }"#).unwrap();
-        assert!(!Settings::load_from(&d.join("a.json")).outline_system, "absent key: off");
+        assert!(
+            !Settings::load_from(&d.join("a.json")).outline_system,
+            "absent key: off"
+        );
         std::fs::write(d.join("b.json"), r#"{ "outline_system": true }"#).unwrap();
         assert!(Settings::load_from(&d.join("b.json")).outline_system);
         std::fs::write(d.join("c.json"), r#"{ "outline_system": "yes" }"#).unwrap();
-        assert!(!Settings::load_from(&d.join("c.json")).outline_system, "wrong type: default");
+        assert!(
+            !Settings::load_from(&d.join("c.json")).outline_system,
+            "wrong type: default"
+        );
     }
 
     #[test]
@@ -306,17 +320,38 @@ mod tests {
         let d = tmp("position");
         assert_eq!(Settings::default().position, Position::Bottom);
         std::fs::write(d.join("a.json"), r#"{ "zoom": 2.0 }"#).unwrap();
-        assert_eq!(Settings::load_from(&d.join("a.json")).position, Position::Bottom, "absent key");
-        for (txt, want) in [("top", Position::Top), ("left", Position::Left), ("Right", Position::Right)] {
+        assert_eq!(
+            Settings::load_from(&d.join("a.json")).position,
+            Position::Bottom,
+            "absent key"
+        );
+        for (txt, want) in [
+            ("top", Position::Top),
+            ("left", Position::Left),
+            ("Right", Position::Right),
+        ] {
             std::fs::write(d.join("b.json"), format!(r#"{{ "position": "{txt}" }}"#)).unwrap();
             assert_eq!(Settings::load_from(&d.join("b.json")).position, want);
         }
         std::fs::write(d.join("c.json"), r#"{ "position": "middle" }"#).unwrap();
-        assert_eq!(Settings::load_from(&d.join("c.json")).position, Position::Bottom, "unknown value");
+        assert_eq!(
+            Settings::load_from(&d.join("c.json")).position,
+            Position::Bottom,
+            "unknown value"
+        );
         std::fs::write(d.join("d.json"), r#"{ "position": 3 }"#).unwrap();
-        assert_eq!(Settings::load_from(&d.join("d.json")).position, Position::Bottom, "wrong type");
+        assert_eq!(
+            Settings::load_from(&d.join("d.json")).position,
+            Position::Bottom,
+            "wrong type"
+        );
         let p = d.join("e.json");
-        Settings { position: Position::Left, ..Settings::default() }.save_to(&p).unwrap();
+        Settings {
+            position: Position::Left,
+            ..Settings::default()
+        }
+        .save_to(&p)
+        .unwrap();
         assert!(std::fs::read_to_string(&p).unwrap().contains("\"position\": \"left\""));
     }
 
@@ -368,6 +403,7 @@ mod tests {
             live_glass: false,
             magnification: false,
             zoom: 1.5,
+            window_preview: false,
             outline_system: true,
             recommended: false,
             recommended_count: 2,
@@ -377,5 +413,20 @@ mod tests {
         s.save_to(&p).unwrap();
         assert_eq!(Settings::load_from(&p), s);
         assert!(!p.with_extension("json.tmp").exists());
+    }
+
+    #[test]
+    fn window_preview_defaults_on_and_reads_the_key() {
+        let d = tmp("preview");
+        assert!(Settings::default().window_preview);
+        std::fs::write(d.join("a.json"), r#"{ "zoom": 2.0 }"#).unwrap();
+        assert!(Settings::load_from(&d.join("a.json")).window_preview, "absent key: on");
+        std::fs::write(d.join("b.json"), r#"{ "window_preview": false }"#).unwrap();
+        assert!(!Settings::load_from(&d.join("b.json")).window_preview);
+        std::fs::write(d.join("c.json"), r#"{ "window_preview": "no" }"#).unwrap();
+        assert!(
+            Settings::load_from(&d.join("c.json")).window_preview,
+            "wrong type: default"
+        );
     }
 }

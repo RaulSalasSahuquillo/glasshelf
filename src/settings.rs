@@ -77,20 +77,20 @@ const XKB_MOD_CONTROL: u32 = 1 << 2;
 // ---------------------------------------------------------------------------------------------
 
 const WIN_W: f32 = 560.0;
-const WIN_H: f32 = 896.0;
+const WIN_H: f32 = 868.0;
 /// Matches Hyprland's `decoration:rounding` on this setup: the compositor blurs (and clips) the
 /// window with that radius, a larger one would leave blurred corners poking out of the glass.
 const WIN_RADIUS: f32 = 12.0;
-const TITLE_H: f32 = 52.0;
+const TITLE_H: f32 = 48.0;
 const CARD_MAX_W: f32 = 520.0;
 const SIDE_MIN: f32 = 20.0;
 const CARD_RADIUS: f32 = 14.0;
 const PAD: f32 = 16.0;
-const SEC_HEAD_H: f32 = 34.0;
-const SEC_GAP: f32 = 10.0;
-const ROW_HINT_H: f32 = 64.0;
-const ROW_PLAIN_H: f32 = 52.0;
-const ROW_BTN_H: f32 = 62.0;
+const SEC_HEAD_H: f32 = 30.0;
+const SEC_GAP: f32 = 8.0;
+const ROW_HINT_H: f32 = 58.0;
+const ROW_PLAIN_H: f32 = 48.0;
+const ROW_BTN_H: f32 = 56.0;
 
 const TOGGLE_W: f32 = 52.0;
 const TOGGLE_H: f32 = 31.0;
@@ -176,9 +176,10 @@ enum Ctl {
     PosRight,
     BlurDock,
     BlurOverview,
+    WindowPreview,
 }
 
-const CTL_COUNT: usize = 16;
+const CTL_COUNT: usize = 17;
 const ALL_CTLS: [Ctl; CTL_COUNT] = [
     Ctl::Close,
     Ctl::Magnification,
@@ -196,6 +197,7 @@ const ALL_CTLS: [Ctl; CTL_COUNT] = [
     Ctl::PosRight,
     Ctl::BlurDock,
     Ctl::BlurOverview,
+    Ctl::WindowPreview,
 ];
 
 impl Ctl {
@@ -231,12 +233,13 @@ const ROW_LIVE: usize = 2;
 const ROW_OUTLINE: usize = 3;
 const ROW_MAG: usize = 4;
 const ROW_ZOOM: usize = 5;
-const ROW_REC: usize = 6;
-const ROW_COUNT: usize = 7;
-const ROW_CLEAR: usize = 8;
-const ROW_BLUR_DOCK: usize = 9;
-const ROW_BLUR_OV: usize = 10;
-const ROW_N: usize = 11;
+const ROW_PREVIEW: usize = 6;
+const ROW_REC: usize = 7;
+const ROW_COUNT: usize = 8;
+const ROW_CLEAR: usize = 9;
+const ROW_BLUR_DOCK: usize = 10;
+const ROW_BLUR_OV: usize = 11;
+const ROW_N: usize = 12;
 const ROW_HEIGHTS: [f32; ROW_N] = [
     ROW_PLAIN_H,
     ROW_HINT_H,
@@ -245,13 +248,14 @@ const ROW_HEIGHTS: [f32; ROW_N] = [
     ROW_HINT_H,
     ROW_PLAIN_H,
     ROW_HINT_H,
+    ROW_HINT_H,
     ROW_PLAIN_H,
     ROW_BTN_H,
     ROW_HINT_H,
     ROW_HINT_H,
 ];
 /// (first row, number of rows) of each card.
-const SECTIONS: [(usize, usize); 3] = [(ROW_POS, 6), (ROW_REC, 3), (ROW_BLUR_DOCK, 2)];
+const SECTIONS: [(usize, usize); 3] = [(ROW_POS, 7), (ROW_REC, 3), (ROW_BLUR_DOCK, 2)];
 
 #[derive(Clone, Debug, PartialEq)]
 struct Layout {
@@ -431,7 +435,10 @@ fn hit_test(l: &Layout, en: &Enabled, x: f32, y: f32) -> Option<Ctl> {
         return Some(Ctl::Close);
     }
     let (_, segs) = position_selector(&l.rows[ROW_POS]);
-    for (seg, c) in segs.iter().zip([Ctl::PosBottom, Ctl::PosTop, Ctl::PosLeft, Ctl::PosRight]) {
+    for (seg, c) in segs
+        .iter()
+        .zip([Ctl::PosBottom, Ctl::PosTop, Ctl::PosLeft, Ctl::PosRight])
+    {
         if seg.inflate(0.0, SEG_PAD).contains(x, y) {
             return Some(c);
         }
@@ -454,6 +461,9 @@ fn hit_test(l: &Layout, en: &Enabled, x: f32, y: f32) -> Option<Ctl> {
     }
     if l.rows[ROW_MAG].contains(x, y) {
         return Some(Ctl::Magnification);
+    }
+    if l.rows[ROW_PREVIEW].contains(x, y) {
+        return Some(Ctl::WindowPreview);
     }
     if l.rows[ROW_REC].contains(x, y) {
         return Some(Ctl::Recommended);
@@ -484,6 +494,7 @@ fn activate(s: &mut Settings, c: Ctl) -> bool {
         Ctl::BlurDock => s.blur_dock = !s.blur_dock,
         Ctl::BlurOverview => s.blur_overview = !s.blur_overview,
         Ctl::Magnification => s.magnification = !s.magnification,
+        Ctl::WindowPreview => s.window_preview = !s.window_preview,
         Ctl::Recommended => s.recommended = !s.recommended,
         Ctl::Minus => s.recommended_count = step_count(s.recommended_count, -1),
         Ctl::Plus => s.recommended_count = step_count(s.recommended_count, 1),
@@ -758,8 +769,8 @@ impl Ui {
 struct Anims {
     hover: [f32; CTL_COUNT],
     press: [f32; CTL_COUNT],
-    /// Slide position of the toggles: magnification, recommended, auto-hide, live glass, system outline.
-    on: [f32; 7],
+    /// Slide position of the toggles.
+    on: [f32; 8],
     /// 1 = enabled: zoom row, count row, minus, plus.
     en: [f32; 4],
     cleared: f32,
@@ -768,7 +779,7 @@ struct Anims {
 struct Targets {
     hover: [f32; CTL_COUNT],
     press: [f32; CTL_COUNT],
-    on: [f32; 7],
+    on: [f32; 8],
     en: [f32; 4],
     cleared: f32,
 }
@@ -795,6 +806,7 @@ fn targets(ui: &Ui) -> Targets {
             f(ui.s.outline_system),
             f(ui.s.blur_dock),
             f(ui.s.blur_overview),
+            f(ui.s.window_preview),
         ],
         en: [
             f(en.zoom),
@@ -836,7 +848,7 @@ impl Anims {
             // Faster in than out would feel jumpy; a single time constant is enough.
             go(&mut self.press[i], t.press[i], 0.045);
         }
-        for i in 0..7 {
+        for i in 0..8 {
             // About 4 time constants = the 150-200 ms slide of the brief.
             go(&mut self.on[i], t.on[i], 0.045);
         }
@@ -881,6 +893,7 @@ fn parse_ctl(s: &str) -> Option<Ctl> {
         "13" | "right" => Some(Ctl::PosRight),
         "14" | "blurdock" => Some(Ctl::BlurDock),
         "15" | "bluroverview" => Some(Ctl::BlurOverview),
+        "16" | "preview" | "windowpreview" => Some(Ctl::WindowPreview),
         _ => None,
     }
 }
@@ -1445,7 +1458,10 @@ impl Renderer {
 
         // Section headers.
         let head_col = with_alpha(rgb(TEXT), 0.62);
-        for (i, msg) in [Msg::SecAppearance, Msg::SecRecommended, Msg::SecEffects].into_iter().enumerate() {
+        for (i, msg) in [Msg::SecAppearance, Msg::SecRecommended, Msg::SecEffects]
+            .into_iter()
+            .enumerate()
+        {
             let h = &l.heads[i];
             self.text(
                 cv,
@@ -1468,6 +1484,7 @@ impl Renderer {
             (ROW_OUTLINE, Msg::OutlineSystem, Some(Msg::OutlineSystemHint), 1.0),
             (ROW_MAG, Msg::Magnification, Some(Msg::MagnificationHint), 1.0),
             (ROW_ZOOM, Msg::Zoom, None, dim(an.en[0])),
+            (ROW_PREVIEW, Msg::WindowPreview, Some(Msg::WindowPreviewHint), 1.0),
             (ROW_REC, Msg::ShowRecommended, Some(Msg::ShowRecommendedHint), 1.0),
             (ROW_COUNT, Msg::RecommendedCount, None, dim(an.en[1])),
             (ROW_BLUR_DOCK, Msg::BlurDock, Some(Msg::BlurDockHint), 1.0),
@@ -1494,7 +1511,7 @@ impl Renderer {
                         false,
                         Align::Left,
                         x,
-                        row.y + 27.0,
+                        row.y + 24.5,
                         with_alpha(rgb(TEXT), 0.95 * dm),
                     );
                     let hs = self.fit(tr(h), 11.5, false, max_w);
@@ -1505,7 +1522,7 @@ impl Renderer {
                         false,
                         Align::Left,
                         x,
-                        row.y + 46.0,
+                        row.y + 43.5,
                         with_alpha(rgb(TEXT), 0.60 * dm),
                     );
                 }
@@ -1531,6 +1548,7 @@ impl Renderer {
         self.draw_toggle(cv, &l.rows[ROW_LIVE], an.on[3], Ctl::LiveGlass, an, 1.0);
         self.draw_toggle(cv, &l.rows[ROW_OUTLINE], an.on[4], Ctl::OutlineSystem, an, 1.0);
         self.draw_toggle(cv, &l.rows[ROW_MAG], an.on[0], Ctl::Magnification, an, 1.0);
+        self.draw_toggle(cv, &l.rows[ROW_PREVIEW], an.on[7], Ctl::WindowPreview, an, 1.0);
         self.draw_toggle(cv, &l.rows[ROW_REC], an.on[1], Ctl::Recommended, an, 1.0);
         self.draw_toggle(cv, &l.rows[ROW_BLUR_DOCK], an.on[5], Ctl::BlurDock, an, 1.0);
         self.draw_toggle(cv, &l.rows[ROW_BLUR_OV], an.on[6], Ctl::BlurOverview, an, 1.0);
@@ -1711,7 +1729,11 @@ impl Renderer {
             } else if hv > 0.01 {
                 self.boxed(cv, r, r.h * 0.5, &Style::flat(white(0.13 * hv)));
             }
-            let ink = if selected { white(0.98) } else { with_alpha(rgb(TEXT), 0.80 + 0.15 * hv) };
+            let ink = if selected {
+                white(0.98)
+            } else {
+                with_alpha(rgb(TEXT), 0.80 + 0.15 * hv)
+            };
             let txt = self.fit(tr(msg), 12.5, true, SEG_W - 8.0);
             self.text(cv, &txt, 12.5, true, Align::Center, r.cx(), r.cy() + 4.4, ink);
         }
@@ -2599,7 +2621,10 @@ mod tests {
         assert!(!s.outline_system);
         assert_eq!(parse_ctl("outline"), Some(Ctl::OutlineSystem));
         let l = lay();
-        assert!(l.rows[ROW_CLEAR].bottom() <= l.footer_y, "the last row ends above the footer");
+        assert!(
+            l.rows[ROW_CLEAR].bottom() <= l.footer_y,
+            "the last row ends above the footer"
+        );
     }
 
     #[test]
@@ -2607,7 +2632,10 @@ mod tests {
         let l = lay();
         let row = l.rows[ROW_POS];
         let (track, segs) = position_selector(&row);
-        assert!(track.x > row.x + 120.0 && track.right() < row.right(), "room for the label");
+        assert!(
+            track.x > row.x + 120.0 && track.right() < row.right(),
+            "room for the label"
+        );
         for w in segs.windows(2) {
             assert!((w[0].right() - w[1].x).abs() < 1e-3 && w[0].w == SEG_W);
         }
@@ -2617,13 +2645,21 @@ mod tests {
         for (seg, c) in segs.iter().zip(want) {
             assert_eq!(hit_test(&l, &en, seg.cx(), seg.cy()), Some(c));
         }
-        assert_eq!(hit_test(&l, &en, row.x + 20.0, row.cy()), None, "the label is not a control");
+        assert_eq!(
+            hit_test(&l, &en, row.x + 20.0, row.cy()),
+            None,
+            "the label is not a control"
+        );
         let mut s = Settings::default();
         assert_eq!(s.position, Position::Bottom);
         assert!(!activate(&mut s, Ctl::PosBottom), "already there");
         for (c, p) in want.into_iter().zip(Position::ALL) {
             assert_eq!(Ctl::for_position(p), c);
-            s.position = if p == Position::Left { Position::Right } else { Position::Left };
+            s.position = if p == Position::Left {
+                Position::Right
+            } else {
+                Position::Left
+            };
             assert!(activate(&mut s, c));
             assert_eq!(s.position, p);
         }
@@ -2643,6 +2679,11 @@ mod tests {
         let mut s = Settings::default();
         assert!(activate(&mut s, Ctl::Magnification));
         assert!(!s.magnification);
+        assert!(activate(&mut s, Ctl::WindowPreview));
+        assert!(!s.window_preview);
+        assert!(activate(&mut s, Ctl::WindowPreview));
+        assert!(s.window_preview);
+        assert_eq!(parse_ctl("preview"), Some(Ctl::WindowPreview));
         assert!(activate(&mut s, Ctl::Recommended));
         assert!(!s.recommended);
         assert!(!activate(&mut s, Ctl::Clear));
@@ -2667,7 +2708,14 @@ mod tests {
         let t = toggle_track(&orow);
         assert_eq!(hit_test(&l, &en, t.cx(), t.cy()), Some(Ctl::OutlineSystem));
         assert_eq!(hit_test(&l, &en, orow.x + 30.0, orow.y - 1.0), Some(Ctl::LiveGlass));
-        assert_eq!(hit_test(&l, &en, orow.x + 30.0, orow.bottom() + 1.0), Some(Ctl::Magnification));
+        assert_eq!(
+            hit_test(&l, &en, orow.x + 30.0, orow.bottom() + 1.0),
+            Some(Ctl::Magnification)
+        );
+        let prow = l.rows[ROW_PREVIEW];
+        assert_eq!(hit_test(&l, &en, prow.x + 30.0, prow.cy()), Some(Ctl::WindowPreview));
+        let pt = toggle_track(&prow);
+        assert_eq!(hit_test(&l, &en, pt.cx(), pt.cy()), Some(Ctl::WindowPreview));
         // The compositor-effects card: each row toggles its own option.
         for (row, ctl) in [(ROW_BLUR_DOCK, Ctl::BlurDock), (ROW_BLUR_OV, Ctl::BlurOverview)] {
             let t = toggle_track(&l.rows[row]);
@@ -2882,7 +2930,7 @@ mod tests {
     fn separators_sit_between_rows_of_one_card() {
         let l = lay();
         let seps = l.separators();
-        assert_eq!(seps.len(), 8);
+        assert_eq!(seps.len(), 9);
         for s in seps {
             assert!(l.cards.iter().any(|c| s.y > c.y && s.bottom() < c.bottom()));
         }

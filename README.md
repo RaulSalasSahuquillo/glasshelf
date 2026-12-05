@@ -182,7 +182,8 @@ open "GlassDock Settings" from your launcher. Changes apply immediately.
 | Live glass | on | Hyprland blurs what is behind the dock every frame, so moving content shows through. Needs the `glassdock-live` layer rule from [`config/hyprland.conf.example`](config/hyprland.conf.example). Off: the lensed refraction of a snapshot taken when the dock appears. |
 | Outline follows system colour | off | The glass edge takes the desktop accent: Hyprland's `general:col.active_border` (first and last colour, 45deg gradient), so themes and wallpaper colour sync show on the dock. Re-read on reveal, on config reload and on `glassdockctl color`; fades in 250 ms. Also `"outline_system": true` in `settings.json`. |
 | Magnification | on | Icons grow under the pointer. |
-| Zoom level | 1.78x | Peak size of the magnification (1.25x to 2x). |
+| Zoom level | 1.78x | Peak size of the magnification (1.25x to 5x). |
+| Window previews | on | Hovering an open app shows live thumbnails of its windows (`hyprland-toplevel-export-v1`); click a card to focus that window or its `×` button to close it (`"window_preview"` in `settings.json`). |
 | Show recommended apps | on | The section described above. |
 | Number of recommended apps | 3 | 1 to 5. |
 | Compositor blur behind the dock | off | Hyprland's own blur under the dock capsule (`"blur_dock"`). See *Compositor effects* below. |

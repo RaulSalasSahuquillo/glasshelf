@@ -142,6 +142,7 @@ pub struct Layout {
     pub pointer: Option<(f32, f32)>,
     pub hold_until: Option<Instant>,
     pub menu_open: bool,
+    pub preview_open: bool,
     pub forced_visible: bool,
     pub manual_until: Option<Instant>,
     pub bounce: HashMap<String, Instant>,
@@ -151,6 +152,8 @@ pub struct Layout {
     pub zoom: f32,
     /// Magnification on or off.
     pub magnify: bool,
+    /// Window hover previews on or off: reserves enough width along the dock for multi-window cards.
+    pub window_preview: bool,
     /// Hide when the pointer leaves (see `config::Settings::auto_hide`); false keeps it visible.
     pub auto_hide: bool,
     /// Length of the monitor along the dock (its width, or its height for a left/right dock):
@@ -176,12 +179,14 @@ impl Layout {
             pointer: None,
             hold_until: None,
             menu_open: false,
+            preview_open: false,
             forced_visible: false,
             manual_until: None,
             bounce: HashMap::new(),
             capture_wait_until: None,
             zoom: ZOOM,
             magnify: true,
+            window_preview: true,
             auto_hide: true,
             max_w: f32::INFINITY,
             drag: None,
@@ -231,6 +236,9 @@ impl Layout {
         let z = self.eff_zoom();
         let extra = (z - 1.0) * ICON * (ZOOM_RANGE / (ICON + GAP)) * 1.15;
         let mut w = (self.rest_total() + extra).ceil() as i32 + 2 * SIDE_MARGIN as i32;
+        if self.window_preview {
+            w = w.max(760);
+        }
         w += w % 2;
         if self.max_w.is_finite() {
             w = w.min(self.max_w as i32 - (self.max_w as i32) % 2);
@@ -302,6 +310,7 @@ impl Layout {
         !self.auto_hide
             || self.pointer.is_some()
             || self.menu_open
+            || self.preview_open
             || self.forced_visible
             || self.manual_until.is_some_and(|t| now < t)
             || self.hold_until.is_some_and(|t| now < t)
@@ -460,7 +469,12 @@ impl Layout {
             .map(|s| s.w - if s.kind == Kind::App { ICON } else { ADD_BASE })
             .fold(0.0f32, f32::max);
         let y0 = (top - lift - 6.0).max(0.0).min(h - HOT_H);
-        let panel = ((left - 6.0) as i32, y0 as i32, (total + 12.0).ceil() as i32, (h - y0).ceil() as i32);
+        let panel = (
+            (left - 6.0) as i32,
+            y0 as i32,
+            (total + 12.0).ceil() as i32,
+            (h - y0).ceil() as i32,
+        );
         vec![panel, hot]
     }
 
@@ -665,7 +679,10 @@ mod tests {
             let r = l.input_rects_screen();
             assert_eq!(r.len(), 1);
             let (x, y, w, h) = r[0];
-            assert!(x >= 0 && y >= 0 && (x + w) as f32 <= sw && (y + h) as f32 <= sh, "{pos:?} {r:?}");
+            assert!(
+                x >= 0 && y >= 0 && (x + w) as f32 <= sw && (y + h) as f32 <= sh,
+                "{pos:?} {r:?}"
+            );
             match pos {
                 Position::Bottom => assert!(y + h == sh as i32 && h == HOT_H as i32),
                 Position::Top => assert!(y == 0 && h == HOT_H as i32),
@@ -770,7 +787,9 @@ mod tests {
     fn while_hiding_only_the_sliding_panel_and_the_edge_take_the_pointer() {
         let mut l = typical_layout();
         let inside = |r: &[(i32, i32, i32, i32)], x: f32, y: f32| {
-            r.iter().any(|&(rx, ry, rw, rh)| x >= rx as f32 && x < (rx + rw) as f32 && y >= ry as f32 && y < (ry + rh) as f32)
+            r.iter().any(|&(rx, ry, rw, rh)| {
+                x >= rx as f32 && x < (rx + rw) as f32 && y >= ry as f32 && y < (ry + rh) as f32
+            })
         };
         l.reveal = 1.0;
         let rest_top = l.rest_top();
@@ -779,10 +798,19 @@ mod tests {
         let r = l.input_rects();
         let g = l.panel_geom();
         assert!(g.top > rest_top + 10.0, "the panel did slide down");
-        assert!(!inside(&r, l.w / 2.0, rest_top + 2.0), "an empty spot where the dock was must not reveal it");
-        assert!(inside(&r, l.w / 2.0, g.top + 2.0), "the panel's current surface is still inside");
+        assert!(
+            !inside(&r, l.w / 2.0, rest_top + 2.0),
+            "an empty spot where the dock was must not reveal it"
+        );
+        assert!(
+            inside(&r, l.w / 2.0, g.top + 2.0),
+            "the panel's current surface is still inside"
+        );
         // Beside the panel (above the wider hot strip) is empty space too.
-        assert!(!inside(&r, g.left - 20.0, g.top + 2.0), "empty space beside the panel must not count");
+        assert!(
+            !inside(&r, g.left - 20.0, g.top + 2.0),
+            "empty space beside the panel must not count"
+        );
         // The bottom hot strip (the gesture that shows the dock) is always included.
         let hot_w = l.rest_total() + HOT_PAD;
         assert!(inside(&r, l.w / 2.0 - hot_w / 2.0 + 2.0, l.h - 1.0));
@@ -809,7 +837,11 @@ mod tests {
             l.pointer = Some((l.w * (i as f32 % 40.0) / 40.0, l.h - 20.0));
             l.step(1.0 / 60.0, t0 + Duration::from_millis(i * 16), false, false);
             let (left, total) = l.layout();
-            assert!(left >= 0.0 && left + total <= l.w + 0.5, "magnified dock {left}+{total} > {}", l.w);
+            assert!(
+                left >= 0.0 && left + total <= l.w + 0.5,
+                "magnified dock {left}+{total} > {}",
+                l.w
+            );
         }
     }
 

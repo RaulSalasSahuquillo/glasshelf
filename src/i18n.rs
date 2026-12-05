@@ -48,6 +48,8 @@ pub enum Msg {
     Magnification,
     MagnificationHint,
     Zoom,
+    WindowPreview,
+    WindowPreviewHint,
     SecRecommended,
     ShowRecommended,
     ShowRecommendedHint,
@@ -127,6 +129,8 @@ pub fn translate(lang: Lang, msg: Msg) -> &'static str {
         (Lang::En, Msg::Magnification) => "Magnification",
         (Lang::En, Msg::MagnificationHint) => "Icons grow as the pointer passes over them",
         (Lang::En, Msg::Zoom) => "Zoom level",
+        (Lang::En, Msg::WindowPreview) => "Window previews",
+        (Lang::En, Msg::WindowPreviewHint) => "Shows a thumbnail when hovering over an open app",
         (Lang::En, Msg::SecRecommended) => "Recommended apps",
         (Lang::En, Msg::ShowRecommended) => "Show recommended apps",
         (Lang::En, Msg::ShowRecommendedHint) => {
@@ -170,6 +174,8 @@ pub fn translate(lang: Lang, msg: Msg) -> &'static str {
         (Lang::Es, Msg::Magnification) => "Ampliación",
         (Lang::Es, Msg::MagnificationHint) => "Los iconos crecen al pasar el puntero",
         (Lang::Es, Msg::Zoom) => "Nivel de zoom",
+        (Lang::Es, Msg::WindowPreview) => "Vista previa de ventanas",
+        (Lang::Es, Msg::WindowPreviewHint) => "Muestra una miniatura al pasar el puntero sobre una app abierta",
         (Lang::Es, Msg::SecRecommended) => "Apps recomendadas",
         (Lang::Es, Msg::ShowRecommended) => "Mostrar apps recomendadas",
         (Lang::Es, Msg::ShowRecommendedHint) => {
@@ -190,7 +196,7 @@ pub fn translate(lang: Lang, msg: Msg) -> &'static str {
 mod tests {
     use super::*;
 
-    const ALL: [Msg; 41] = [
+    const ALL: [Msg; 43] = [
         Msg::NewWindow,
         Msg::MinimizeOne,
         Msg::MinimizeAll,
@@ -221,6 +227,8 @@ mod tests {
         Msg::Magnification,
         Msg::MagnificationHint,
         Msg::Zoom,
+        Msg::WindowPreview,
+        Msg::WindowPreviewHint,
         Msg::SecRecommended,
         Msg::ShowRecommended,
         Msg::ShowRecommendedHint,

@@ -16,7 +16,9 @@ wayland-client = "0.31"
 # `client_system` exposes the raw wl_display / wl_surface pointers that EGL needs.
 wayland-backend = { version = "0.3", features = ["client_system"] }
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }    # fractional-scale, viewporter, cursor-shape
-wayland-protocols-wlr = { version = "0.3", features = ["client"] }             # screencopy
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }             # screencopy, foreign-toplevel
+wayland-scanner = "0.31"                                                       # hyprland-toplevel-export-v1
+bitflags = "2"
 wayland-sys = { version = "0.31", features = ["client", "egl", "dlopen"] }     # wl_egl_window
 # OpenGL ES 3 through EGL.
 khronos-egl = { version = "6", features = ["dynamic"] }

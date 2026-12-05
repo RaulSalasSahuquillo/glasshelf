@@ -9,6 +9,7 @@
 #   hover  <output> <x|off>    simulate the pointer over x (logical px along the dock: from the left of the
 #                              surface, or from its top for a left/right dock) for 4 s
 #   menu   <output> <app-key>  open the context menu of an app (e.g. kitty.desktop)
+#   preview <output> <key|off> open (or close) the window preview popup for a running app
 #   refresh                    re-read windows and desktop entries
 #   reload                     re-read settings.json (the settings window does this by itself)
 #   color                      re-read the system accent (Hyprland's active border) for the
@@ -29,7 +30,7 @@
 set -eu
 
 if [ "$#" -eq 0 ] || [ "$1" = "-h" ] || [ "$1" = "--help" ]; then
-    sed -n '2,27p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,28p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
     exit 0
 fi
 

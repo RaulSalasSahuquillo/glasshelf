@@ -10,6 +10,7 @@ mod effects;
 mod gfx;
 mod i18n;
 mod model;
+mod preview;
 mod raster;
 mod settings;
 mod usage;
@@ -20,6 +21,10 @@ use dock::{
     map_rect, map_vec, Kind, Layout, Slot, ADD_BASE, BOTTOM_GAP, DRAG_THRESHOLD, HIDE_DELAY, ICON, PAD_BOTTOM, PANEL_H,
 };
 use i18n::{tr, Msg};
+use preview::proto::{
+    hyprland_toplevel_export_frame_v1::{self, HyprlandToplevelExportFrameV1},
+    hyprland_toplevel_export_manager_v1::HyprlandToplevelExportManagerV1,
+};
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState, Region},
     delegate_compositor, delegate_layer, delegate_output, delegate_pointer, delegate_registry, delegate_seat,
@@ -182,6 +187,7 @@ struct View {
     layout: Layout,
     menu: Option<Menu>,
     menu_close_at: Option<Instant>,
+    preview: preview::PreviewState,
     region_sig: Option<Vec<(i32, i32, i32, i32)>>,
     draws: u64,
     fake_until: Option<Instant>,
@@ -199,7 +205,7 @@ struct Press {
 #[derive(Clone, Copy)]
 struct ViewId(usize);
 
-// screen capture
+// screen and window capture
 struct CapState {
     fmt: Option<wl_shm::Format>,
     w: u32,
@@ -211,6 +217,14 @@ struct CapState {
 struct CaptureData {
     view: usize,
     st: Mutex<CapState>,
+}
+struct WinCaptureData {
+    address: String,
+    st: Mutex<CapState>,
+}
+struct Thumb {
+    tex: gfx::Tex,
+    captured_at: Instant,
 }
 
 // application
@@ -226,6 +240,7 @@ struct App {
     gfx: Option<gfx::Gfx>,
     shm: wl_shm::WlShm,
     screencopy: Option<ZwlrScreencopyManagerV1>,
+    toplevel_export: Option<HyprlandToplevelExportManagerV1>,
     frac_mgr: Option<WpFractionalScaleManagerV1>,
     viewporter: Option<WpViewporter>,
     cursor_mgr: Option<WpCursorShapeManagerV1>,
@@ -241,6 +256,10 @@ struct App {
     parser: model::EventParser,
     pinned: model::Pinned,
     entries: Vec<model::Entry>,
+    windows_by_addr: HashMap<String, model::Window>,
+    active_addr: Option<String>,
+    thumbs: HashMap<String, Thumb>,
+    thumbs_in_flight: HashSet<String>,
     theme: raster::IconTheme,
     text: Option<raster::TextRenderer>,
     icons: HashMap<String, gfx::Tex>,
@@ -382,6 +401,9 @@ fn main() -> Result<()> {
     let layer_shell = LayerShell::bind(&globals, &qh).map_err(|e| anyhow!("wlr-layer-shell: {e}"))?;
     let shm: wl_shm::WlShm = globals.bind(&qh, 1..=1, ()).map_err(|e| anyhow!("wl_shm: {e}"))?;
     let screencopy = globals.bind::<ZwlrScreencopyManagerV1, _, _>(&qh, 1..=3, ()).ok();
+    let toplevel_export = globals
+        .bind::<HyprlandToplevelExportManagerV1, _, _>(&qh, 1..=2, ())
+        .ok();
     let frac_mgr = globals.bind::<WpFractionalScaleManagerV1, _, _>(&qh, 1..=1, ()).ok();
     let viewporter = globals.bind::<WpViewporter, _, _>(&qh, 1..=1, ()).ok();
     let cursor_mgr = globals.bind::<WpCursorShapeManagerV1, _, _>(&qh, 1..=2, ()).ok();
@@ -415,6 +437,7 @@ fn main() -> Result<()> {
         gfx: None,
         shm,
         screencopy,
+        toplevel_export,
         frac_mgr,
         viewporter,
         cursor_mgr,
@@ -429,6 +452,10 @@ fn main() -> Result<()> {
         parser: model::EventParser::new(),
         pinned,
         entries: vec![],
+        windows_by_addr: HashMap::new(),
+        active_addr: None,
+        thumbs: HashMap::new(),
+        thumbs_in_flight: HashSet::new(),
         theme: raster::IconTheme::detect(),
         text: raster::TextRenderer::new(),
         icons: HashMap::new(),
@@ -641,6 +668,7 @@ impl App {
             layout,
             menu: None,
             menu_close_at: None,
+            preview: preview::PreviewState::new(),
             region_sig: None,
             draws: 0,
             fake_until: None,
@@ -788,6 +816,7 @@ impl App {
         layout.pos = self.settings.position;
         layout.zoom = self.settings.zoom;
         layout.magnify = self.settings.magnification;
+        layout.window_preview = self.settings.window_preview;
         layout.auto_hide = self.settings.auto_hide;
     }
 
@@ -877,6 +906,12 @@ impl App {
             if pos_changed {
                 self.apply_position();
             }
+            if !self.settings.window_preview {
+                for v in &mut self.views {
+                    v.preview.clear();
+                    v.layout.preview_open = false;
+                }
+            }
             self.sync_accent(true, true);
             self.sync_effects();
             // A bigger zoom needs sharper icon textures (and a smaller one frees memory).
@@ -918,10 +953,12 @@ impl App {
         if let Some(t) = self.effects_reloaded {
             wait = wait.max(effects::MIN_RELOAD_GAP.saturating_sub(t.elapsed()));
         }
-        let _ = self.loop_handle.insert_source(Timer::from_duration(wait), |_, _, app: &mut App| {
-            app.apply_effects();
-            TimeoutAction::Drop
-        });
+        let _ = self
+            .loop_handle
+            .insert_source(Timer::from_duration(wait), |_, _, app: &mut App| {
+                app.apply_effects();
+                TimeoutAction::Drop
+            });
     }
 
     fn apply_effects(&mut self) {
@@ -964,7 +1001,9 @@ impl App {
             v.layout.resize_for_slots();
             v.layout.pointer = None;
             v.layout.menu_open = false;
+            v.layout.preview_open = false;
             v.menu = None;
+            v.preview.clear();
             v.region_sig = None;
             v.backdrop_stale = true;
             let (sw, sh) = v.layout.screen_size();
@@ -1004,6 +1043,9 @@ impl App {
         };
         self.entries = model::build_entries(&self.catalog, self.pinned.list(), &windows, active.as_deref());
         if queried {
+            self.active_addr = active.clone();
+            self.windows_by_addr = windows.iter().map(|w| (w.address.clone(), w.clone())).collect();
+            self.prune_thumbs();
             self.track_usage(&windows);
         }
         self.append_recommended();
@@ -1021,10 +1063,259 @@ impl App {
                 v.layer.set_size(sw as u32, sh as u32);
                 v.layer.commit();
             }
+            if let Some(key) = v
+                .preview
+                .popup
+                .as_ref()
+                .filter(|_| v.preview.want_open)
+                .map(|p| p.key.clone())
+            {
+                self.open_or_update_preview(vi, &key, false);
+            }
         }
         self.sync_icons();
         for vi in 0..self.views.len() {
             self.request_redraw(vi);
+        }
+    }
+
+    fn prune_thumbs(&mut self) {
+        let stale: Vec<String> = self
+            .thumbs
+            .keys()
+            .filter(|a| !self.windows_by_addr.contains_key(*a))
+            .cloned()
+            .collect();
+        if stale.is_empty() && self.thumbs.len() <= 20 {
+            return;
+        }
+        if let Some(vi) = (0..self.views.len()).find(|&i| self.views[i].egl_surf.is_some()) {
+            let _ = self.make_current(vi);
+        }
+        for a in stale {
+            if let Some(th) = self.thumbs.remove(&a) {
+                if let Some(g) = self.gfx.as_ref() {
+                    g.delete_tex(th.tex);
+                }
+            }
+        }
+        while self.thumbs.len() > 20 {
+            let Some(oldest) = self
+                .thumbs
+                .iter()
+                .min_by_key(|(_, t)| t.captured_at)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            if let Some(th) = self.thumbs.remove(&oldest) {
+                if let Some(g) = self.gfx.as_ref() {
+                    g.delete_tex(th.tex);
+                }
+            }
+        }
+    }
+
+    fn request_window_thumb(&mut self, address: &str) {
+        let Some(mgr) = self.toplevel_export.as_ref() else {
+            return;
+        };
+        if self.thumbs_in_flight.contains(address) {
+            return;
+        }
+        if self
+            .thumbs
+            .get(address)
+            .is_some_and(|t| t.captured_at.elapsed() < preview::THUMB_REFRESH_AGE)
+        {
+            return;
+        }
+        let Some(handle) = preview::toplevel_handle(address) else {
+            return;
+        };
+        self.thumbs_in_flight.insert(address.to_string());
+        let data = WinCaptureData {
+            address: address.to_string(),
+            st: Mutex::new(CapState {
+                fmt: None,
+                w: 0,
+                h: 0,
+                stride: 0,
+                y_invert: false,
+                buf: None,
+            }),
+        };
+        mgr.capture_toplevel(0, handle, &self.qh, data);
+    }
+
+    fn thumb_capture_done(&mut self, address: &str, rgba: Option<(Vec<u8>, i32, i32)>) {
+        self.thumbs_in_flight.remove(address);
+        let Some((px, w, h)) = rgba else {
+            return;
+        };
+        let Some(vi) = (0..self.views.len()).find(|&i| self.views[i].egl_surf.is_some()) else {
+            return;
+        };
+        if !self.make_current(vi) {
+            return;
+        }
+        let Some(g) = self.gfx.as_ref() else {
+            return;
+        };
+        let mut slot = self.thumbs.remove(address).map(|t| t.tex);
+        if g.update_rgba(&mut slot, w, h, &px, true).is_ok() {
+            if let Some(tex) = slot {
+                self.thumbs.insert(
+                    address.to_string(),
+                    Thumb {
+                        tex,
+                        captured_at: Instant::now(),
+                    },
+                );
+            }
+        }
+        for v_idx in 0..self.views.len() {
+            let key = self.views[v_idx]
+                .preview
+                .popup
+                .as_ref()
+                .filter(|p| p.cards.iter().any(|c| c.address == address))
+                .map(|p| p.key.clone());
+            if let Some(k) = key {
+                if self.views[v_idx].preview.want_open {
+                    self.open_or_update_preview(v_idx, &k, false);
+                }
+                self.request_redraw(v_idx);
+            }
+        }
+    }
+
+    fn open_or_update_preview(&mut self, vi: usize, key: &str, capture_now: bool) {
+        if !self.settings.window_preview || self.views[vi].menu.is_some() || self.views[vi].layout.drag.is_some() {
+            self.views[vi].preview.dismiss();
+            self.views[vi].layout.preview_open = self.views[vi].preview.is_visible();
+            return;
+        }
+        self.views[vi].layout.layout();
+        let Some(si) = self.views[vi]
+            .layout
+            .slots
+            .iter()
+            .position(|s| s.key == key && s.kind == Kind::App)
+        else {
+            self.views[vi].preview.dismiss();
+            self.views[vi].layout.preview_open = self.views[vi].preview.is_visible();
+            return;
+        };
+        let entry_idx = self.views[vi].layout.slots[si].entry;
+        let Some(e) = self.entries.get(entry_idx).cloned() else {
+            self.views[vi].preview.dismiss();
+            self.views[vi].layout.preview_open = self.views[vi].preview.is_visible();
+            return;
+        };
+        if e.windows.is_empty() {
+            self.views[vi].preview.dismiss();
+            self.views[vi].layout.preview_open = self.views[vi].preview.is_visible();
+            return;
+        }
+        let wins: Vec<preview::WinInput> = e
+            .windows
+            .iter()
+            .take(preview::MAX_CARDS)
+            .map(|addr| {
+                let title = self
+                    .windows_by_addr
+                    .get(addr)
+                    .map(|w| w.title.trim())
+                    .filter(|t| !t.is_empty())
+                    .unwrap_or(e.name.as_str())
+                    .to_string();
+                let active = self
+                    .active_addr
+                    .as_deref()
+                    .is_some_and(|a| a.eq_ignore_ascii_case(addr));
+                let aspect = self
+                    .thumbs
+                    .get(addr)
+                    .map(|t| t.tex.w as f32 / t.tex.h.max(1) as f32)
+                    .or_else(|| {
+                        self.windows_by_addr
+                            .get(addr)
+                            .filter(|w| w.size.0 > 0 && w.size.1 > 0)
+                            .map(|w| w.size.0 as f32 / w.size.1 as f32)
+                    });
+                preview::WinInput {
+                    address: addr.clone(),
+                    title,
+                    active,
+                    aspect,
+                }
+            })
+            .collect();
+        let (pos, surf, anchor_along, far_edge) = {
+            let v = &self.views[vi];
+            let s = &v.layout.slots[si];
+            let reach = ICON * v.layout.eff_zoom();
+            (
+                v.layout.pos,
+                v.layout.screen_size(),
+                s.x + s.w * 0.5,
+                BOTTOM_GAP + PAD_BOTTOM + reach,
+            )
+        };
+        let old_hover = self.views[vi]
+            .preview
+            .popup
+            .as_ref()
+            .filter(|p| p.key == key && p.cards.len() == wins.len())
+            .and_then(|p| p.hover);
+        let mut popup = preview::Popup::layout(key, &wins, pos, surf, anchor_along, far_edge, BOTTOM_GAP + PANEL_H);
+        if let Some(p) = popup.as_mut() {
+            p.hover = old_hover;
+        }
+        let v = &mut self.views[vi];
+        v.preview.popup = popup;
+        v.preview.want_open = v.preview.popup.is_some();
+        v.layout.preview_open = v.preview.want_open || v.preview.is_visible();
+        if capture_now {
+            for addr in e.windows.iter().take(preview::MAX_CARDS) {
+                self.request_window_thumb(addr);
+            }
+        }
+    }
+
+    fn sync_dock_hover_preview(&mut self, vi: usize, now: Instant) {
+        if !self.settings.window_preview
+            || self.views[vi].menu.is_some()
+            || self.views[vi].layout.drag.is_some()
+            || self.views[vi].layout.reveal < 0.55
+        {
+            if self.views[vi].preview.dismiss() {
+                self.views[vi].layout.preview_open = self.views[vi].preview.is_visible();
+            }
+            return;
+        }
+        let open_key = {
+            let v = &self.views[vi];
+            v.layout
+                .pointer
+                .and_then(|(px, _)| v.layout.slot_at(px))
+                .and_then(|si| {
+                    let s = &v.layout.slots[si];
+                    if s.kind != Kind::App {
+                        return None;
+                    }
+                    let e = self.entries.get(s.entry)?;
+                    (!e.windows.is_empty()).then(|| e.key.clone())
+                })
+        };
+        let u = self.views[vi].preview.on_dock_hover(open_key.as_deref(), now);
+        if let Some(k) = u.open_now {
+            self.open_or_update_preview(vi, &k, true);
+        }
+        self.views[vi].layout.preview_open = self.views[vi].preview.want_open || self.views[vi].preview.is_visible();
+        if let Some(d) = u.wake_after {
+            self.schedule_wake(d);
         }
     }
 
@@ -1095,7 +1386,12 @@ impl App {
     fn sync_accent(&mut self, read: bool, redraw: bool) -> bool {
         let on = self.settings.outline_system;
         if on && read {
-            if let Some(g) = self.hypr.as_ref().and_then(|h| h.active_border_text()).and_then(|t| accent::parse_gradient(&t)) {
+            if let Some(g) = self
+                .hypr
+                .as_ref()
+                .and_then(|h| h.active_border_text())
+                .and_then(|t| accent::parse_gradient(&t))
+            {
                 self.accent_grad = Some(g);
             }
         }
@@ -1241,7 +1537,10 @@ impl App {
             return;
         }
         let now = Instant::now();
-        let (busy, start_cap, revealed) = {
+        if !self.views[vi].preview.pointer_inside && self.views[vi].layout.pointer.is_some() {
+            self.sync_dock_hover_preview(vi, now);
+        }
+        let (busy, start_cap, revealed, matured) = {
             let have_screencopy = self.screencopy.is_some();
             let v = &mut self.views[vi];
             let dt = now.duration_since(v.last_draw).as_secs_f32().clamp(0.0005, 0.08);
@@ -1251,6 +1550,7 @@ impl App {
                     v.fake_until = None;
                     if v.menu.is_none() {
                         v.layout.pointer = None;
+                        v.preview.dismiss();
                         v.layout.hold_until = Some(now + HIDE_DELAY);
                     }
                 }
@@ -1258,8 +1558,18 @@ impl App {
             let was_hidden = v.layout.reveal < 0.004;
             let need = v.backdrop_stale || v.backdrop_time.is_none_or(|t| now.duration_since(t) > BACKDROP_MAX_AGE);
             let r = v.layout.step(dt, now, need && have_screencopy, v.capturing);
-            (r.busy, r.start_capture, was_hidden && v.layout.reveal >= 0.004)
+            let (prev_busy, matured) = v.preview.step(dt, now);
+            v.layout.preview_open = v.preview.want_open || v.preview.is_visible();
+            (
+                r.busy || prev_busy,
+                r.start_capture,
+                was_hidden && v.layout.reveal >= 0.004,
+                matured,
+            )
         };
+        if let Some(key) = matured {
+            self.open_or_update_preview(vi, &key, true);
+        }
         if revealed && self.settings.outline_system {
             self.sync_accent(true, false);
         }
@@ -1297,13 +1607,23 @@ impl App {
 
     fn update_region(&mut self, vi: usize) {
         let menu_rect = self.views[vi].menu.as_ref().map(|m| m.rect);
+        let preview_rects = self.views[vi]
+            .preview
+            .popup
+            .as_ref()
+            .filter(|_| self.views[vi].preview.is_visible())
+            .map(|p| (p.rect, p.bridge));
         let v = &mut self.views[vi];
         let mut rects = v.layout.input_rects_screen();
         if let Some(m) = menu_rect {
             // The menu joins the panel's rect (first one), so going from an icon up to the
             // menu never crosses a gap; with the dock hidden it is a rect of its own.
             let i = if rects.len() > 1 { 0 } else { rects.len() };
-            let (x, y, w, h) = if i < rects.len() { rects[i] } else { (m[0] as i32, m[1] as i32, 0, 0) };
+            let (x, y, w, h) = if i < rects.len() {
+                rects[i]
+            } else {
+                (m[0] as i32, m[1] as i32, 0, 0)
+            };
             let x0 = x.min(m[0] as i32 - 4);
             let y0 = y.min(m[1] as i32 - 4);
             let x1 = (x + w).max((m[0] + m[2]) as i32 + 4);
@@ -1314,6 +1634,15 @@ impl App {
             } else {
                 rects.push(r);
             }
+        }
+        if let Some((pr, br)) = preview_rects {
+            rects.push((
+                pr[0] as i32 - 4,
+                pr[1] as i32 - 4,
+                pr[2].ceil() as i32 + 8,
+                pr[3].ceil() as i32 + 8,
+            ));
+            rects.push((br[0] as i32, br[1] as i32, br[2].ceil() as i32, br[3].ceil() as i32));
         }
         if v.region_sig.as_ref() == Some(&rects) {
             return;
@@ -1335,7 +1664,12 @@ impl App {
     fn render(&mut self, vi: usize, now: Instant) {
         let (bw, bh, scale, pos) = {
             let v = &self.views[vi];
-            (v.buf.0, v.buf.1, v.buf.0 as f32 / v.layout.screen_size().0, v.layout.pos)
+            (
+                v.buf.0,
+                v.buf.1,
+                v.buf.0 as f32 / v.layout.screen_size().0,
+                v.layout.pos,
+            )
         };
         // `surf`: the surface on the screen. Everything below is laid out in the dock's abstract
         // space (along the dock / across it, edge at the bottom, device px) and `m` maps each
@@ -1539,13 +1873,20 @@ impl App {
                             0.0,
                         );
                     }
-                    g.texture(surf, t, m([cx - size / 2.0, cy - size / 2.0, size, size]), [1.0; 4], false);
+                    g.texture(
+                        surf,
+                        t,
+                        m([cx - size / 2.0, cy - size / 2.0, size, size]),
+                        [1.0; 4],
+                        false,
+                    );
                 }
             }
         }
 
-        // name pill of the icon under the pointer
-        if label_alpha > 0.02 {
+        // name pill of the icon under the pointer (hidden while a window preview is showing)
+        let preview_covering = self.views[vi].preview.alpha > 0.08;
+        if label_alpha > 0.02 && !preview_covering {
             if let Some(si) = label_slot {
                 if let Some(s) = slots.get(si) {
                     if let Some(e) = self.entries.get(s.entry).cloned() {
@@ -1588,7 +1929,235 @@ impl App {
             }
         }
 
+        self.render_preview(vi, surf, scale);
         self.render_menu(vi, surf, scale);
+    }
+
+    fn fit_preview_title(&mut self, text: &str, max_w: f32) -> String {
+        let Some(tr) = self.text.as_mut() else {
+            return String::new();
+        };
+        if tr.measure(text, 12.0, true).0 <= max_w {
+            return text.to_string();
+        }
+        let chars: Vec<char> = text.chars().collect();
+        let (mut lo, mut hi) = (0usize, chars.len());
+        while lo < hi {
+            let mid = (lo + hi).div_ceil(2);
+            let cand: String = chars[..mid].iter().collect::<String>().trim_end().to_string() + "…";
+            if tr.measure(&cand, 12.0, true).0 <= max_w {
+                lo = mid;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        chars[..lo].iter().collect::<String>().trim_end().to_string() + "…"
+    }
+
+    fn render_preview(&mut self, vi: usize, surf: (f32, f32), scale: f32) {
+        let alpha = self.views[vi].preview.alpha;
+        if alpha <= 0.02 {
+            return;
+        }
+        let Some(popup) = self.views[vi].preview.popup.clone() else {
+            return;
+        };
+        let pos = self.views[vi].layout.pos;
+        // Subtle 6 px slide out from the dock edge during the fade-in.
+        let (dx, dy) = map_vec(pos, (0.0, (1.0 - alpha) * 6.0 * scale));
+
+        let mut titles: Vec<String> = Vec::with_capacity(popup.cards.len());
+        for c in &popup.cards {
+            let icon_space = 18.0;
+            let max_w = (c.close[0] - (c.rect[0] + preview::CARD_PAD + icon_space) - 6.0).max(24.0);
+            let fitted = self.fit_preview_title(&c.title, max_w);
+            self.text_tex(&fitted, 12.0 * scale, true);
+            titles.push(fitted);
+        }
+        self.text_tex("×", 13.5 * scale, true);
+
+        let g = self.gfx.as_ref().unwrap();
+        let a = alpha;
+        let pr = [
+            popup.rect[0] * scale + dx,
+            popup.rect[1] * scale + dy,
+            popup.rect[2] * scale,
+            popup.rect[3] * scale,
+        ];
+        // Soft drop shadow kept below ignore_alpha (0.18) so compositor blur leaves no dark halo.
+        for (grow, sa) in [(8.0, 0.045), (4.0, 0.075)] {
+            let s = grow * scale;
+            let sa = sa * a;
+            g.shape(
+                surf,
+                [pr[0] - s, pr[1] - s + 3.0 * scale, pr[2] + 2.0 * s, pr[3] + 2.0 * s],
+                14.0 * scale + s,
+                [0.0, 0.0, 0.0, sa],
+                [0.0; 4],
+                0.0,
+            );
+        }
+        // Outer liquid-glass container.
+        g.shape(
+            surf,
+            pr,
+            14.0 * scale,
+            [0.062 * a, 0.068 * a, 0.102 * a, 0.88 * a],
+            [0.24 * a, 0.26 * a, 0.34 * a, 0.24 * a],
+            1.0 * scale,
+        );
+
+        for (i, c) in popup.cards.iter().enumerate() {
+            let card_hovered =
+                matches!(popup.hover, Some(preview::Hit::Card(j)) | Some(preview::Hit::Close(j)) if j == i);
+            let close_hovered = popup.hover == Some(preview::Hit::Close(i));
+            let cr = [
+                c.rect[0] * scale + dx,
+                c.rect[1] * scale + dy,
+                c.rect[2] * scale,
+                c.rect[3] * scale,
+            ];
+            let (fill, stroke, sw) = if card_hovered {
+                (
+                    [0.14 * a, 0.18 * a, 0.28 * a, 0.26 * a],
+                    if c.active {
+                        [
+                            C_BLUE[0] * 0.80 * a,
+                            C_BLUE[1] * 0.80 * a,
+                            C_BLUE[2] * 0.80 * a,
+                            0.80 * a,
+                        ]
+                    } else {
+                        [0.32 * a, 0.36 * a, 0.48 * a, 0.34 * a]
+                    },
+                    1.2 * scale,
+                )
+            } else if c.active {
+                (
+                    [0.08 * a, 0.11 * a, 0.18 * a, 0.16 * a],
+                    [
+                        C_BLUE[0] * 0.55 * a,
+                        C_BLUE[1] * 0.55 * a,
+                        C_BLUE[2] * 0.55 * a,
+                        0.55 * a,
+                    ],
+                    1.1 * scale,
+                )
+            } else {
+                ([0.0; 4], [0.16 * a, 0.17 * a, 0.22 * a, 0.16 * a], 1.0 * scale)
+            };
+            g.shape(surf, cr, 10.0 * scale, fill, stroke, sw);
+
+            // Header: app icon + window title + close button.
+            let head_cy = cr[1] + (preview::CARD_PAD + preview::HEADER_H * 0.5) * scale;
+            let icon_s = 14.0 * scale;
+            let ix = cr[0] + preview::CARD_PAD * scale;
+            if let Some(ic) = self.icons.get(&popup.key) {
+                g.texture(surf, ic, [ix, head_cy - icon_s * 0.5, icon_s, icon_s], [a; 4], false);
+            }
+            let title_key = (titles[i].clone(), (12.0 * scale * 10.0) as u32, true);
+            if let Some((tt, tw, th)) = self.labels.get(&title_key) {
+                let col = if card_hovered || c.active {
+                    [0.94 * a, 0.96 * a, 1.0 * a, a]
+                } else {
+                    [C_FG[0] * 0.92 * a, C_FG[1] * 0.92 * a, C_FG[2] * 0.92 * a, 0.92 * a]
+                };
+                g.texture(
+                    surf,
+                    tt,
+                    [
+                        (ix + icon_s + 5.0 * scale).round(),
+                        (head_cy - *th as f32 * 0.5).round(),
+                        *tw as f32,
+                        *th as f32,
+                    ],
+                    col,
+                    true,
+                );
+            }
+
+            let clr = [
+                c.close[0] * scale + dx,
+                c.close[1] * scale + dy,
+                c.close[2] * scale,
+                c.close[3] * scale,
+            ];
+            if close_hovered {
+                g.shape(
+                    surf,
+                    clr,
+                    clr[3] * 0.5,
+                    [0.86 * a, 0.24 * a, 0.23 * a, 0.90 * a],
+                    [0.0; 4],
+                    0.0,
+                );
+            } else if card_hovered {
+                g.shape(
+                    surf,
+                    clr,
+                    clr[3] * 0.5,
+                    [0.18 * a, 0.20 * a, 0.26 * a, 0.26 * a],
+                    [0.0; 4],
+                    0.0,
+                );
+            }
+            if card_hovered {
+                let x_key = ("×".to_string(), (13.5 * scale * 10.0) as u32, true);
+                if let Some((xt, xw, xh)) = self.labels.get(&x_key) {
+                    let xcol = if close_hovered {
+                        [a, a, a, a]
+                    } else {
+                        [C_FG[0] * 0.85 * a, C_FG[1] * 0.85 * a, C_FG[2] * 0.85 * a, 0.85 * a]
+                    };
+                    g.texture(
+                        surf,
+                        xt,
+                        [
+                            (clr[0] + (clr[2] - *xw as f32) * 0.5).round(),
+                            (clr[1] + (clr[3] - *xh as f32) * 0.5).round(),
+                            *xw as f32,
+                            *xh as f32,
+                        ],
+                        xcol,
+                        true,
+                    );
+                }
+            }
+
+            // Thumbnail well + live rounded window texture (or app icon placeholder while capturing).
+            let well = [
+                c.well[0] * scale + dx,
+                c.well[1] * scale + dy,
+                c.well[2] * scale,
+                c.well[3] * scale,
+            ];
+            g.shape(
+                surf,
+                well,
+                8.0 * scale,
+                [0.022 * a, 0.025 * a, 0.040 * a, 0.68 * a],
+                [0.14 * a, 0.15 * a, 0.20 * a, 0.18 * a],
+                1.0 * scale,
+            );
+            if let Some(th) = self.thumbs.get(&c.address) {
+                let fit = preview::fit_aspect(well, th.tex.w, th.tex.h);
+                g.rounded_texture(surf, &th.tex, fit, fit, 7.0 * scale, a);
+            } else if let Some(ic) = self.icons.get(&popup.key) {
+                let isz = (38.0 * scale).min(well[2] * 0.45).min(well[3] * 0.55);
+                g.texture(
+                    surf,
+                    ic,
+                    [
+                        well[0] + (well[2] - isz) * 0.5,
+                        well[1] + (well[3] - isz) * 0.5,
+                        isz,
+                        isz,
+                    ],
+                    [0.85 * a; 4],
+                    false,
+                );
+            }
+        }
     }
 
     fn render_menu(&mut self, vi: usize, surf: (f32, f32), scale: f32) {
@@ -1688,21 +2257,79 @@ impl App {
         self.press = None; // a button that was down before this Enter is not ours
         self.set_cursor(wp_cursor_shape_device_v1::Shape::Default);
         let v = &mut self.views[vi];
+        v.preview.pointer_inside = false;
         v.layout.pointer = Some(v.layout.to_abs(pos));
         v.menu_close_at = None;
+        self.sync_dock_hover_preview(vi, Instant::now());
         self.request_redraw(vi);
     }
 
-    /// `pos` is the pointer on the surface; the menu works on it directly, the dock on its
-    /// abstract position (`Layout::to_abs`).
+    /// `pos` is the pointer on the surface; the menu and preview work on it directly, the dock on
+    /// its abstract position (`Layout::to_abs`).
     fn pointer_motion(&mut self, vi: usize, pos: (f32, f32)) {
-        let v = &mut self.views[vi];
-        let apos = v.layout.to_abs(pos);
-        v.layout.pointer = Some(apos);
-        if let Some(m) = v.menu.as_mut() {
-            m.hover = m.item_at(pos.0, pos.1);
+        if self.views[vi].menu.is_some() {
+            let v = &mut self.views[vi];
+            let apos = v.layout.to_abs(pos);
+            v.layout.pointer = Some(apos);
+            if let Some(m) = v.menu.as_mut() {
+                m.hover = m.item_at(pos.0, pos.1);
+            }
+            self.request_redraw(vi);
+            return;
         }
+        let in_preview = {
+            let v = &self.views[vi];
+            v.layout.drag.is_none()
+                && v.preview.is_visible()
+                && v.preview.popup.as_ref().is_some_and(|p| {
+                    p.captures_pointer(v.layout.pos, v.layout.screen_size(), BOTTOM_GAP + PANEL_H, pos.0, pos.1)
+                })
+        };
+        if in_preview {
+            let (hit, changed) = {
+                let v = &mut self.views[vi];
+                v.preview.pointer_inside = true;
+                v.preview.want_open = true;
+                v.preview.pending = None;
+                v.layout.preview_open = true;
+                let p = v.preview.popup.as_mut().unwrap();
+                let anchor = p.anchor_along;
+                v.layout.pointer = Some((anchor, v.layout.h - BOTTOM_GAP - PAD_BOTTOM - 8.0));
+                let hit = p.hit_test(pos.0, pos.1);
+                let changed = p.hover != hit;
+                p.hover = hit;
+                (hit, changed)
+            };
+            self.set_cursor(if hit.is_some() {
+                wp_cursor_shape_device_v1::Shape::Pointer
+            } else {
+                wp_cursor_shape_device_v1::Shape::Default
+            });
+            if changed {
+                self.request_redraw(vi);
+            }
+            return;
+        }
+        let was_in_preview = self.views[vi].preview.pointer_inside;
+        {
+            let v = &mut self.views[vi];
+            v.preview.pointer_inside = false;
+            if let Some(p) = v.preview.popup.as_mut() {
+                p.hover = None;
+            }
+        }
+        if was_in_preview && self.views[vi].layout.drag.is_none() {
+            self.set_cursor(wp_cursor_shape_device_v1::Shape::Default);
+        }
+        let apos = self.views[vi].layout.to_abs(pos);
+        self.views[vi].layout.pointer = Some(apos);
         self.drag_motion(vi, apos);
+        if self.views[vi].layout.drag.is_some() {
+            self.views[vi].preview.clear();
+            self.views[vi].layout.preview_open = false;
+        } else {
+            self.sync_dock_hover_preview(vi, Instant::now());
+        }
         self.request_redraw(vi);
     }
 
@@ -1775,8 +2402,11 @@ impl App {
             self.refresh();
         }
         let now = Instant::now();
+        self.set_cursor(wp_cursor_shape_device_v1::Shape::Default);
         let v = &mut self.views[vi];
         v.layout.pointer = None;
+        v.preview.dismiss();
+        v.layout.preview_open = v.preview.is_visible();
         v.layout.hold_until = Some(now + HIDE_DELAY);
         if v.menu.is_some() {
             v.menu_close_at = Some(now + Duration::from_millis(900));
@@ -1819,6 +2449,48 @@ impl App {
                 self.run_menu_action(key, a);
             }
             return;
+        }
+        if self.views[vi].preview.is_visible() {
+            let popup_hit = self.views[vi].preview.popup.as_ref().and_then(|p| {
+                p.contains_popup(pos.0, pos.1).then(|| {
+                    let hit = p.hit_test(pos.0, pos.1);
+                    let addr = match hit {
+                        Some(preview::Hit::Card(i) | preview::Hit::Close(i)) => {
+                            p.cards.get(i).map(|c| c.address.clone())
+                        }
+                        None => None,
+                    };
+                    (hit, addr, p.cards.len())
+                })
+            });
+            if let Some((hit, addr, card_count)) = popup_hit {
+                self.press = None;
+                match (button, hit, addr) {
+                    (BTN_LEFT, Some(preview::Hit::Close(_)), Some(addr))
+                    | (BTN_MIDDLE, Some(preview::Hit::Card(_) | preview::Hit::Close(_)), Some(addr)) => {
+                        if let Some(h) = &self.hypr {
+                            h.close_window(&addr);
+                        }
+                        if card_count <= 1 {
+                            self.views[vi].preview.dismiss();
+                            self.views[vi].layout.preview_open = self.views[vi].preview.is_visible();
+                            self.set_cursor(wp_cursor_shape_device_v1::Shape::Default);
+                        }
+                        self.request_redraw(vi);
+                    }
+                    (BTN_LEFT, Some(preview::Hit::Card(_)), Some(addr)) => {
+                        if let Some(h) = &self.hypr {
+                            h.focus_window(&addr);
+                        }
+                        self.views[vi].preview.dismiss();
+                        self.views[vi].layout.preview_open = self.views[vi].preview.is_visible();
+                        self.set_cursor(wp_cursor_shape_device_v1::Shape::Default);
+                        self.request_redraw(vi);
+                    }
+                    _ => {}
+                }
+                return;
+            }
         }
         let apos = self.views[vi].layout.to_abs(pos);
         let Some(si) = self.views[vi].layout.slot_at(apos.0) else {
@@ -1993,6 +2665,8 @@ impl App {
         };
         let x = x.clamp(4.0, (sw - w - 4.0).max(4.0));
         let y = y.clamp(4.0, (sh - h - 4.0).max(4.0));
+        v.preview.clear();
+        v.layout.preview_open = false;
         v.menu = Some(Menu {
             key,
             items,
@@ -2098,6 +2772,8 @@ impl App {
             }
         }
         for v in &mut self.views {
+            v.preview.clear();
+            v.layout.preview_open = false;
             v.layout.menu_open = true;
         }
         let tx = self.add_tx.clone();
@@ -2157,9 +2833,42 @@ impl App {
                     v.layout.hold_until = None;
                     v.menu = None;
                     v.layout.menu_open = false;
+                    v.preview.clear();
+                    v.layout.preview_open = false;
                     self.request_redraw(vi);
                 }
                 "ok\n".into()
+            }
+            "preview" => {
+                let key = a2.unwrap_or("");
+                if key.is_empty() || key == "off" {
+                    for vi in pick(self, a1) {
+                        self.views[vi].preview.dismiss();
+                        self.request_redraw(vi);
+                    }
+                    return "ok\n".into();
+                }
+                let mut ok = false;
+                for vi in pick(self, a1) {
+                    if self.views[vi]
+                        .layout
+                        .slots
+                        .iter()
+                        .any(|s| s.key == key && s.kind == Kind::App)
+                    {
+                        self.views[vi].layout.manual_until = Some(now + Duration::from_secs(6));
+                        self.open_or_update_preview(vi, key, true);
+                        if self.views[vi].preview.popup.is_some() {
+                            self.request_redraw(vi);
+                            ok = true;
+                        }
+                    }
+                }
+                if ok {
+                    "ok\n".into()
+                } else {
+                    "not-found\n".into()
+                }
             }
             "hover" => {
                 for vi in pick(self, a1) {
@@ -2314,14 +3023,17 @@ impl App {
                         .region_sig
                         .as_ref()
                         .map(|rs| {
-                            let v: Vec<String> = rs.iter().map(|r| format!("[{},{},{},{}]", r.0, r.1, r.2, r.3)).collect();
+                            let v: Vec<String> = rs
+                                .iter()
+                                .map(|r| format!("[{},{},{},{}]", r.0, r.1, r.2, r.3))
+                                .collect();
                             format!("[{}]", v.join(","))
                         })
                         .unwrap_or_else(|| "null".into());
                     s.push_str(&format!(
-                        "    {{\"name\":\"{}\",\"position\":\"{}\",\"reveal\":{:.3},\"scale\":{:.3},\"buf\":[{},{}],\"surface\":[{},{}],\"draws\":{},\"busy\":{},\"frame_pending\":{},\"lum\":{:.3},\"backdrop\":{},\"capturing\":{},\"pointer\":{},\"menu\":{},\"region\":{},\"slots\":[{}]}}{}\n",
+                        "    {{\"name\":\"{}\",\"position\":\"{}\",\"reveal\":{:.3},\"scale\":{:.3},\"buf\":[{},{}],\"surface\":[{},{}],\"draws\":{},\"busy\":{},\"frame_pending\":{},\"lum\":{:.3},\"backdrop\":{},\"capturing\":{},\"pointer\":{},\"menu\":{},\"preview\":{},\"region\":{},\"slots\":[{}]}}{}\n",
                         v.name, v.layout.pos.as_str(), v.layout.reveal, v.buf.0 as f32 / v.layout.screen_size().0, v.buf.0, v.buf.1, v.layout.screen_size().0, v.layout.screen_size().1, v.draws, v.busy, v.frame_pending,
-                        v.lum, v.backdrop.is_some(), v.capturing, ptr, v.menu.is_some(), reg,
+                        v.lum, v.backdrop.is_some(), v.capturing, ptr, v.menu.is_some(), v.preview.is_visible(), reg,
                         v.layout.slots.iter().map(|s| format!("[\"{}\",{:.3},{:.1},{:.1}]", s.key, s.s, s.x, s.w)).collect::<Vec<_>>().join(","),
                         if i + 1 < self.views.len() { "," } else { "" }
                     ));
@@ -2333,7 +3045,7 @@ impl App {
                 self.quit = true;
                 "ok\n".into()
             }
-            _ => "unknown command: reveal|hide|hover|menu|refresh|color|add|shader|dump|quit\n".into(),
+            _ => "unknown command: reveal|hide|hover|menu|preview|refresh|color|add|shader|dump|quit\n".into(),
         }
     }
 }
@@ -2535,7 +3247,7 @@ impl Dispatch<ZwlrScreencopyFrameV1, CaptureData> for App {
                 stride,
             } => {
                 if let WEnum::Value(f) = format {
-                    if st.fmt.is_none() || f == wl_shm::Format::Xrgb8888 || f == wl_shm::Format::Argb8888 {
+                    if st.fmt.is_none() || f == wl_shm::Format::Xrgb8888 {
                         st.fmt = Some(f);
                         st.w = width;
                         st.h = height;
@@ -2637,10 +3349,97 @@ impl Dispatch<WpCursorShapeDeviceV1, ()> for App {
     }
 }
 
+impl Dispatch<HyprlandToplevelExportFrameV1, WinCaptureData> for App {
+    #[allow(clippy::collapsible_match)]
+    fn event(
+        app: &mut Self,
+        frame: &HyprlandToplevelExportFrameV1,
+        event: hyprland_toplevel_export_frame_v1::Event,
+        data: &WinCaptureData,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        use hyprland_toplevel_export_frame_v1::Event;
+        let mut st = data.st.lock().unwrap();
+        match event {
+            Event::Buffer {
+                format,
+                width,
+                height,
+                stride,
+            } => {
+                if let WEnum::Value(f) = format {
+                    if st.fmt.is_none() || f == wl_shm::Format::Xrgb8888 {
+                        st.fmt = Some(f);
+                        st.w = width;
+                        st.h = height;
+                        st.stride = stride;
+                    }
+                }
+            }
+            Event::Flags { flags } => {
+                if let WEnum::Value(f) = flags {
+                    st.y_invert = f.contains(hyprland_toplevel_export_frame_v1::Flags::YInvert);
+                }
+            }
+            Event::BufferDone => {
+                let size = (st.stride * st.h) as usize;
+                match (st.fmt, capture::alloc(size)) {
+                    (Some(fmt), Ok(shm)) => {
+                        use std::os::fd::AsFd;
+                        let pool = app.shm.create_pool(shm.fd.as_fd(), size as i32, qh, ());
+                        let buf = pool.create_buffer(0, st.w as i32, st.h as i32, st.stride as i32, fmt, qh, ());
+                        frame.copy(&buf, 1);
+                        st.buf = Some((shm, buf, pool));
+                    }
+                    _ => {
+                        frame.destroy();
+                        drop(st);
+                        app.thumb_capture_done(&data.address, None);
+                    }
+                }
+            }
+            Event::Ready { .. } => {
+                let result = st.buf.as_ref().and_then(|(shm, _, _)| {
+                    st.fmt.and_then(|f| {
+                        capture::to_rgba_thumbnail(
+                            f,
+                            st.w as usize,
+                            st.h as usize,
+                            st.stride as usize,
+                            &shm.map[..],
+                            st.y_invert,
+                            preview::THUMB_MAX_SIDE,
+                        )
+                    })
+                });
+                if let Some((_, b, p)) = st.buf.take() {
+                    b.destroy();
+                    p.destroy();
+                }
+                frame.destroy();
+                drop(st);
+                app.thumb_capture_done(&data.address, result);
+            }
+            Event::Failed => {
+                if let Some((_, b, p)) = st.buf.take() {
+                    b.destroy();
+                    p.destroy();
+                }
+                frame.destroy();
+                drop(st);
+                app.thumb_capture_done(&data.address, None);
+            }
+            _ => {}
+        }
+    }
+}
+
 delegate_noop!(App: ignore wl_shm::WlShm);
 delegate_noop!(App: ignore wl_shm_pool::WlShmPool);
 delegate_noop!(App: ignore wl_buffer::WlBuffer);
 delegate_noop!(App: ignore ZwlrScreencopyManagerV1);
+delegate_noop!(App: ignore HyprlandToplevelExportManagerV1);
 delegate_noop!(App: ignore WpFractionalScaleManagerV1);
 delegate_noop!(App: ignore WpViewporter);
 delegate_noop!(App: ignore WpViewport);

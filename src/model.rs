@@ -914,6 +914,8 @@ pub struct Window {
     pub pid: i32,
     pub monitor: i32,
     pub mapped: bool,
+    /// Logical `(width, height)` reported by `j/clients` (`(0, 0)` when absent).
+    pub size: (i32, i32),
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -1012,6 +1014,16 @@ pub fn parse_clients(v: &Value) -> Vec<Window> {
                 .and_then(|w| w.get("name").and_then(Value::as_str).map(str::to_string))
                 .or_else(|| ws.and_then(|w| ji64(w, "id")).map(|i| i.to_string()))
                 .unwrap_or_default();
+            let size = c
+                .get("size")
+                .and_then(Value::as_array)
+                .filter(|a| a.len() >= 2)
+                .map(|a| {
+                    let w = a[0].as_i64().unwrap_or(0).clamp(0, i32::MAX as i64) as i32;
+                    let h = a[1].as_i64().unwrap_or(0).clamp(0, i32::MAX as i64) as i32;
+                    (w, h)
+                })
+                .unwrap_or((0, 0));
             Some(Window {
                 address,
                 class: jstr(c, "class"),
@@ -1021,6 +1033,7 @@ pub fn parse_clients(v: &Value) -> Vec<Window> {
                 pid: ji32(c, "pid", 0),
                 monitor: ji32(c, "monitor", -1),
                 mapped: jbool(c, "mapped"),
+                size,
             })
         })
         .collect()
@@ -1649,6 +1662,7 @@ Exec=x
             pid: 1,
             monitor: 0,
             mapped: true,
+            size: (0, 0),
         }
     }
 
