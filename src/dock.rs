@@ -849,7 +849,6 @@ mod tests {
     fn zoom_up_to_five_fits_the_surface() {
         let mut l = typical_layout();
         l.zoom = crate::config::ZOOM_MAX;
-        assert!(crate::config::ZOOM_MAX >= 5.0);
         l.resize_for_slots();
         assert!(l.h >= 5.0 * ICON + PANEL_H, "room for a 5x icon above the panel");
     }

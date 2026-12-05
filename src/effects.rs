@@ -38,7 +38,16 @@ pub fn conf_path() -> PathBuf {
 /// is what keeps a `source` line harmless.
 pub fn render(ns: &str, blur_dock: bool, blur_overview: bool) -> String {
     // The namespace goes into a regex: escape anything that is not a plain word character.
-    let ns: String = ns.chars().flat_map(|c| if c.is_alphanumeric() || c == '_' || c == '-' { vec![c] } else { vec!['\\', c] }).collect();
+    let ns: String = ns
+        .chars()
+        .flat_map(|c| {
+            if c.is_alphanumeric() || c == '_' || c == '-' {
+                vec![c]
+            } else {
+                vec!['\\', c]
+            }
+        })
+        .collect();
     let mut s = String::from(
         "# Generado por GlassDock (Ajustes > Efectos del compositor). No lo edites a mano: se reescribe solo.\n\
          # hyprland.conf lo incluye con:  source = ~/.config/hypr/dock-effects.conf\n",
