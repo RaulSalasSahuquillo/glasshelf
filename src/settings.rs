@@ -304,8 +304,7 @@ impl Layout {
     fn separators(&self) -> Vec<Rect> {
         let mut v = vec![];
         for &(first, n) in &SECTIONS {
-            for r in first..first + n - 1 {
-                let row = &self.rows[r];
+            for row in self.rows.iter().skip(first).take(n - 1) {
                 v.push(Rect::new(row.x + PAD, row.bottom(), row.w - 2.0 * PAD, 1.0));
             }
         }
