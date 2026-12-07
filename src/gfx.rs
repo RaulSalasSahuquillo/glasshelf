@@ -53,12 +53,100 @@ impl EglCtx {
         })
     }
 
+    /// Creates an EGL + GLES 3.0 context on an X11 `Display*`, preferring an EGL config whose
+    /// `EGL_NATIVE_VISUAL_ID` matches one of `argb32_visuals` (32-bit ARGB TrueColor). Returns the
+    /// context and the chosen X11 `VisualID`.
+    ///
+    /// # Safety
+    /// `x_display` must be a valid Xlib `Display*` for the whole lifetime of the context.
+    pub unsafe fn new_x11(x_display: *mut c_void, argb32_visuals: &[u32]) -> Result<(Self, u32)> {
+        const EGL_PLATFORM_X11_EXT: egl::Enum = 0x31D5;
+        let inst = egl::DynamicInstance::<egl::EGL1_4>::load_required()
+            .map_err(|e| anyhow!("could not load libEGL: {e:?}"))?;
+        // Prefer eglGetPlatformDisplayEXT so Mesa never mistakes an X11 Display* for Wayland when
+        // WAYLAND_DISPLAY is also set (e.g. XWayland on GNOME Wayland).
+        let display = if let Some(ptr) = inst.get_proc_address("eglGetPlatformDisplayEXT") {
+            let f: unsafe extern "C" fn(egl::Enum, *mut c_void, *const egl::Int) -> egl::NativeDisplayType =
+                std::mem::transmute(ptr);
+            let raw = f(EGL_PLATFORM_X11_EXT, x_display, std::ptr::null());
+            if !raw.is_null() {
+                egl::Display::from_ptr(raw)
+            } else {
+                inst.get_display(x_display)
+                    .ok_or_else(|| anyhow!("eglGetDisplay (X11) failed"))?
+            }
+        } else {
+            inst.get_display(x_display)
+                .ok_or_else(|| anyhow!("eglGetDisplay (X11) failed"))?
+        };
+        inst.initialize(display)?;
+        inst.bind_api(egl::OPENGL_ES_API)?;
+        let attribs = [
+            egl::SURFACE_TYPE,
+            egl::WINDOW_BIT,
+            egl::RENDERABLE_TYPE,
+            egl::OPENGL_ES3_BIT,
+            egl::RED_SIZE,
+            8,
+            egl::GREEN_SIZE,
+            8,
+            egl::BLUE_SIZE,
+            8,
+            egl::ALPHA_SIZE,
+            8,
+            egl::NONE,
+        ];
+        let mut configs = Vec::with_capacity(64);
+        inst.choose_config(display, &attribs, &mut configs)?;
+        if configs.is_empty() {
+            return Err(anyhow!("no RGBA8 + GLES3 EGL config available on X11"));
+        }
+        let mut chosen = None;
+        for &cfg in &configs {
+            if let Ok(vid) = inst.get_config_attrib(display, cfg, egl::NATIVE_VISUAL_ID) {
+                let vid_u32 = vid as u32;
+                if argb32_visuals.contains(&vid_u32) {
+                    chosen = Some((cfg, vid_u32));
+                    break;
+                }
+            }
+        }
+        let (config, visual_id) = match chosen {
+            Some(c) => c,
+            None => {
+                let cfg = configs[0];
+                let vid = inst.get_config_attrib(display, cfg, egl::NATIVE_VISUAL_ID).unwrap_or(0) as u32;
+                (cfg, vid)
+            }
+        };
+        let ctx_attribs = [egl::CONTEXT_MAJOR_VERSION, 3, egl::CONTEXT_MINOR_VERSION, 0, egl::NONE];
+        let context = inst.create_context(display, config, None, &ctx_attribs)?;
+        Ok((
+            EglCtx {
+                inst,
+                display,
+                config,
+                context,
+            },
+            visual_id,
+        ))
+    }
+
     /// # Safety
     /// `native_window` must be a valid `wl_egl_window*`.
     pub unsafe fn create_surface(&self, native_window: *mut c_void) -> Result<egl::Surface> {
         let s = self
             .inst
             .create_window_surface(self.display, self.config, native_window, None)?;
+        Ok(s)
+    }
+
+    /// # Safety
+    /// `window_xid` must be a valid X11 Window XID created on the display bound to `self`.
+    pub unsafe fn create_x11_surface(&self, window_xid: u32) -> Result<egl::Surface> {
+        let s = self
+            .inst
+            .create_window_surface(self.display, self.config, window_xid as usize as *mut c_void, None)?;
         Ok(s)
     }
 
@@ -238,6 +326,7 @@ pub struct Gfx {
     pub shape: Prog,
     pub tex: Prog,
     pub thumb: Prog,
+    pub blank_tex: Tex,
     pub glass_is_fallback: bool,
 }
 
@@ -313,6 +402,7 @@ impl Gfx {
                 compile(&gl, VERT, GLASS_FALLBACK_FRAG)?
             }
         };
+        let blank_tex = upload_rgba_raw(&gl, 1, 1, &[24, 28, 38, 255], false)?;
         Ok(Gfx {
             gl,
             vao,
@@ -321,6 +411,7 @@ impl Gfx {
             shape,
             tex,
             thumb,
+            blank_tex,
             glass_is_fallback,
         })
     }
@@ -457,6 +548,7 @@ impl Gfx {
     }
 
     /// Glass capsule (with its drop shadow) drawn over `quad_rect`.
+    /// `glass_mode`: `0.0` = refracted snapshot, `1.0` = compositor-blur veil, `2.0` = standalone frost.
     #[allow(clippy::too_many_arguments)]
     pub fn glass(
         &self,
@@ -469,7 +561,7 @@ impl Gfx {
         pointer: (f32, f32, f32),
         lum: f32,
         time: f32,
-        live: bool,
+        glass_mode: f32,
         accent: &crate::accent::Look,
     ) {
         let g = &self.glass;
@@ -489,7 +581,7 @@ impl Gfx {
         self.u3(g, "u_pointer", pointer.0, pointer.1, pointer.2);
         self.u1(g, "u_lum", lum);
         self.u1(g, "u_time", time);
-        self.u1(g, "u_live", if live { 1.0 } else { 0.0 });
+        self.u1(g, "u_live", glass_mode);
         self.u3(g, "u_accent_a", accent.a[0], accent.a[1], accent.a[2]);
         self.u3(g, "u_accent_b", accent.b[0], accent.b[1], accent.b[2]);
         self.u1(g, "u_accent_amt", accent.amt);
@@ -504,27 +596,7 @@ impl Gfx {
 
     // ---- textures
     pub fn upload_rgba(&self, w: i32, h: i32, data: &[u8], mipmaps: bool) -> Result<Tex> {
-        unsafe {
-            let id = self.gl.create_texture().map_err(|e| anyhow!(e))?;
-            self.gl.bind_texture(glow::TEXTURE_2D, Some(id));
-            self.gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
-            self.gl.tex_image_2d(
-                glow::TEXTURE_2D,
-                0,
-                glow::RGBA8 as i32,
-                w,
-                h,
-                0,
-                glow::RGBA,
-                glow::UNSIGNED_BYTE,
-                glow::PixelUnpackData::Slice(Some(data)),
-            );
-            self.set_filters(mipmaps);
-            if mipmaps {
-                self.gl.generate_mipmap(glow::TEXTURE_2D);
-            }
-            Ok(Tex { id, w, h })
-        }
+        upload_rgba_raw(&self.gl, w, h, data, mipmaps)
     }
 
     /// Reuses the texture if the size matches, otherwise recreates it.
@@ -559,23 +631,39 @@ impl Gfx {
         Ok(())
     }
 
-    unsafe fn set_filters(&self, mipmaps: bool) {
+    pub fn delete_tex(&self, t: Tex) {
+        unsafe { self.gl.delete_texture(t.id) }
+    }
+}
+
+fn upload_rgba_raw(gl: &glow::Context, w: i32, h: i32, data: &[u8], mipmaps: bool) -> Result<Tex> {
+    unsafe {
+        let id = gl.create_texture().map_err(|e| anyhow!(e))?;
+        gl.bind_texture(glow::TEXTURE_2D, Some(id));
+        gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
+        gl.tex_image_2d(
+            glow::TEXTURE_2D,
+            0,
+            glow::RGBA8 as i32,
+            w,
+            h,
+            0,
+            glow::RGBA,
+            glow::UNSIGNED_BYTE,
+            glow::PixelUnpackData::Slice(Some(data)),
+        );
         let min = if mipmaps {
             glow::LINEAR_MIPMAP_LINEAR
         } else {
             glow::LINEAR
         };
-        self.gl
-            .tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, min as i32);
-        self.gl
-            .tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::LINEAR as i32);
-        self.gl
-            .tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE as i32);
-        self.gl
-            .tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32);
-    }
-
-    pub fn delete_tex(&self, t: Tex) {
-        unsafe { self.gl.delete_texture(t.id) }
+        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, min as i32);
+        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::LINEAR as i32);
+        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE as i32);
+        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32);
+        if mipmaps {
+            gl.generate_mipmap(glow::TEXTURE_2D);
+        }
+        Ok(Tex { id, w, h })
     }
 }

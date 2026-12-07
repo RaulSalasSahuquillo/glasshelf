@@ -11,8 +11,8 @@ all welcome.
 
 ## Development setup
 
-You need a Rust toolchain (stable), the EGL and wayland-egl development files, and a Hyprland
-session to try your changes in.
+You need a Rust toolchain (stable) and runtime EGL + Wayland/X11 libraries (no C `-dev` headers are
+required at build time), plus a Wayland or X11 session to try your changes in.
 
 ```bash
 git clone https://github.com/OWNER/glassdock.git
@@ -44,16 +44,16 @@ and the dock recompiles it without restarting. If it does not compile, the old s
 ## Code layout
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). In short: `dock.rs` is pure maths and is where
-most behaviour changes belong (with a unit test); `model.rs` knows about the desktop; `gfx.rs` and
-`shaders/` draw; `main.rs` glues Wayland events to all of that.
+most layout/animation changes belong (with unit tests); `core.rs` holds shared dock logic;
+`model.rs`, `wm.rs` and `x11_wm.rs` handle desktop/window state; `gfx.rs` and `shaders/` draw;
+`wayland_dock.rs` and `x11_dock.rs` drive the Wayland and X11 event loops.
 
 ## Style
 
 - `cargo fmt` before committing (settings in `rustfmt.toml`) and `cargo clippy -- -D warnings`
   should be clean.
 - Comments explain *why*, in English. Keep user-visible strings in `src/i18n.rs`.
-- No `unsafe` outside `gfx.rs` and the EGL and `wl_egl_window` glue in `main.rs`, and every `unsafe`
-  block gets a comment saying why it is sound.
+- No unnecessary `unsafe` outside FFI / raw graphics glue (`gfx.rs`, `x11_egl.rs`, and EGL / Wayland / X11 surface bindings), and every `unsafe` block gets a comment saying why it is sound.
 - No new dependencies without a reason in the PR description. The dependency list is short on
   purpose.
 - Shell scripts must pass `shellcheck` and stay POSIX-friendly where reasonable (`bash` is fine, they
@@ -66,7 +66,7 @@ cargo test
 ```
 
 Layout, magnification, hit testing, the pinned-apps model, icon rasterisation and i18n are covered.
-Tests must not touch the real `~/.config`, the Hyprland socket or the network; use the temp
+Tests must not touch the real `~/.config`, compositor sockets, X11 display or the network; use the temp
 directory helpers already in the test modules. Visual changes cannot be unit-tested, so please
 attach a screenshot or a short recording to the PR.
 
@@ -76,7 +76,7 @@ attach a screenshot or a short recording to the PR.
 - [ ] New behaviour has a test, or the PR says why it cannot
 - [ ] Docs and `CHANGELOG.md` (under *Unreleased*) are updated
 - [ ] Visual change: screenshot or recording attached
-- [ ] Tested on a real Hyprland session (say which version and GPU)
+- [ ] Tested on a real Wayland or X11 session (say which desktop/compositor and GPU)
 
 ## Commit messages
 

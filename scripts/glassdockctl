@@ -12,11 +12,11 @@
 #   preview <output> <key|off> open (or close) the window preview popup for a running app
 #   refresh                    re-read windows and desktop entries
 #   reload                     re-read settings.json (the settings window does this by itself)
-#   color                      re-read the system accent (Hyprland's active border) for the
+#   color                      re-read the system accent for the
 #                              "outline follows system colour" option; prints ok, or off when the option is off
 #   drag   <output> <key> <x> [hold]   drag a pinned icon to x (along the dock, as in hover) like the mouse would (testing)
 #   dragend [output]           drop an icon that is being held with `drag ... hold`
-#   add                        open the "add app" picker (needs rofi)
+#   add                        open the "add app" picker (uses rofi, fuzzel, wofi, zenity, kdialog, or dmenu)
 #   shader <dir>               hot-load glass.vert / glass.frag from <dir> (shader development)
 #   quit                       stop the dock (the launcher will not restart it)
 #

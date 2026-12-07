@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1000" height="420" viewBox="0 0 1000 420" role="img" aria-labelledby="hero-title hero-desc">
   <title id="hero-title">GlassDock hero banner</title>
-  <desc id="hero-desc">Animated banner: a floating liquid-glass dock for Hyprland refracts a colourful wallpaper while a pointer glides over it, magnifying icons and showing their names.</desc>
+  <desc id="hero-desc">Animated banner: a floating liquid-glass dock for Linux refracts a colourful wallpaper while a pointer glides over it, magnifying icons and showing their names.</desc>
 
   <style>
     /* Slow wallpaper drift (CSS so that reduced-motion users get a still image) */
@@ -152,7 +152,7 @@
     <ellipse cx="500" cy="138" rx="300" ry="62" fill="#0a0b18" fill-opacity=".42" filter="url(#hero-blur-scrim)"/>
     <g text-anchor="middle" font-family="Inter, 'Segoe UI', system-ui, -apple-system, 'Helvetica Neue', Arial, sans-serif">
       <text x="500" y="140" font-size="66" font-weight="700" letter-spacing="-1.5" fill="url(#hero-titlefill)" filter="url(#hero-tshadow)">GlassDock</text>
-      <text x="500" y="184" font-size="20" font-weight="500" letter-spacing=".2" fill="#e7ecff" filter="url(#hero-cshadow)">A liquid-glass dock for Hyprland, written in Rust</text>
+      <text x="500" y="184" font-size="20" font-weight="500" letter-spacing=".2" fill="#e7ecff" filter="url(#hero-cshadow)">A liquid-glass dock for Linux, written in Rust</text>
     </g>
 
     <!-- ===================== 3. LIQUID GLASS CAPSULE ===================== -->

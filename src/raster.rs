@@ -182,11 +182,10 @@ fn default_icon_base_dirs() -> Vec<PathBuf> {
     v
 }
 
-/// Runs `gsettings get org.gnome.desktop.interface icon-theme` with a hard
-/// timeout; returns the theme name without quotes.
-fn gsettings_icon_theme(timeout: Duration) -> Option<String> {
+/// Runs `gsettings get <schema> icon-theme` with a hard timeout; returns the theme name without quotes.
+fn gsettings_get_icon_theme(schema: &str, timeout: Duration) -> Option<String> {
     let mut child = Command::new("gsettings")
-        .args(["get", "org.gnome.desktop.interface", "icon-theme"])
+        .args(["get", schema, "icon-theme"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -224,6 +223,59 @@ fn gsettings_icon_theme(timeout: Duration) -> Option<String> {
     } else {
         Some(name.to_string())
     }
+}
+
+/// Parses `[Icons] Theme=...` from `~/.config/kdeglobals`.
+pub fn parse_kde_icon_theme(text: &str) -> Option<String> {
+    let sections = parse_ini(text);
+    for (sec, map) in sections {
+        if sec == "Icons" {
+            if let Some(theme) = map.get("Theme").map(|s| s.trim()).filter(|s| !s.is_empty()) {
+                return Some(theme.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn kde_icon_theme() -> Option<String> {
+    let cfg = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| home_dir().map(|h| h.join(".config")))?;
+    let text = fs::read_to_string(cfg.join("kdeglobals")).ok()?;
+    parse_kde_icon_theme(&text)
+}
+
+/// Parses `<property name="IconThemeName" type="string" value="..."/>` from XFCE `xsettings.xml`.
+pub fn parse_xfce_icon_theme(text: &str) -> Option<String> {
+    for line in text.lines() {
+        if !line.contains("IconThemeName") {
+            continue;
+        }
+        if let Some(idx) = line.find("value=") {
+            let rest = &line[idx + 6..];
+            let quote = rest.chars().next()?;
+            if quote == '"' || quote == '\'' {
+                if let Some(end) = rest[1..].find(quote) {
+                    let v = rest[1..1 + end].trim();
+                    if !v.is_empty() {
+                        return Some(v.to_string());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn xfce_icon_theme() -> Option<String> {
+    let cfg = std::env::var_os("XDG_CONFIG_HOME")
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| home_dir().map(|h| h.join(".config")))?;
+    let text = fs::read_to_string(cfg.join("xfce4/xfconf/xfce-perchannel-xml/xsettings.xml")).ok()?;
+    parse_xfce_icon_theme(&text)
 }
 
 /// `gtk-icon-theme-name` from GTK 3/4 settings.ini (fallback for gsettings).
@@ -416,11 +468,37 @@ impl Theme {
 }
 
 impl IconTheme {
-    /// Detects the user's icon theme through
-    /// `gsettings get org.gnome.desktop.interface icon-theme` (300 ms timeout),
-    /// then GTK `settings.ini`, then falls back to Yaru, Adwaita and hicolor.
+    /// Detects the user's icon theme across desktop environments:
+    /// KDE (`kdeglobals`), Cinnamon (`org.cinnamon.desktop.interface`), MATE (`org.mate.interface`),
+    /// XFCE (`xsettings.xml`), GNOME (`org.gnome.desktop.interface`), GTK `settings.ini`,
+    /// then falls back to common icon themes and `hicolor`.
     pub fn detect() -> IconTheme {
-        let name = gsettings_icon_theme(Duration::from_millis(300)).or_else(gtk_settings_icon_theme);
+        let de = std::env::var("XDG_CURRENT_DESKTOP")
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let t = Duration::from_millis(300);
+        let name = if de.contains("kde") || de.contains("plasma") {
+            kde_icon_theme()
+                .or_else(gtk_settings_icon_theme)
+                .or_else(|| gsettings_get_icon_theme("org.gnome.desktop.interface", t))
+        } else if de.contains("cinnamon") {
+            gsettings_get_icon_theme("org.cinnamon.desktop.interface", t)
+                .or_else(|| gsettings_get_icon_theme("org.gnome.desktop.interface", t))
+                .or_else(gtk_settings_icon_theme)
+        } else if de.contains("mate") {
+            gsettings_get_icon_theme("org.mate.interface", t)
+                .or_else(|| gsettings_get_icon_theme("org.gnome.desktop.interface", t))
+                .or_else(gtk_settings_icon_theme)
+        } else if de.contains("xfce") {
+            xfce_icon_theme()
+                .or_else(gtk_settings_icon_theme)
+                .or_else(|| gsettings_get_icon_theme("org.gnome.desktop.interface", t))
+        } else {
+            gsettings_get_icon_theme("org.gnome.desktop.interface", t)
+                .or_else(gtk_settings_icon_theme)
+                .or_else(kde_icon_theme)
+                .or_else(xfce_icon_theme)
+        };
         IconTheme::new(name.as_deref())
     }
 
@@ -440,8 +518,9 @@ impl IconTheme {
         if let Some(n) = name {
             roots_todo.push(n.to_string());
         }
-        roots_todo.push("Yaru".to_string());
-        roots_todo.push("Adwaita".to_string());
+        for fallback in ["breeze", "Yaru", "Mint-Y", "Adwaita", "Papirus"] {
+            roots_todo.push(fallback.to_string());
+        }
 
         // Depth-first, in listed order; hicolor is implicit and always last.
         fn visit(name: &str, base_dirs: &[PathBuf], visited: &mut HashSet<String>, chain: &mut Vec<Theme>, depth: u32) {
@@ -2057,5 +2136,25 @@ mod tests {
         // empty / weird input never panics
         assert!(tr.render("", 13.0, false).w >= 1);
         assert!(tr.render("\u{10ffff}\n\t", f32::NAN, false).w >= 1);
+    }
+
+    #[test]
+    fn parses_kde_and_xfce_icon_themes() {
+        assert_eq!(
+            parse_kde_icon_theme("[General]\nName=x\n[Icons]\nTheme=breeze-dark\n").as_deref(),
+            Some("breeze-dark")
+        );
+        assert_eq!(parse_kde_icon_theme("[General]\nTheme=foo\n"), None);
+        assert_eq!(
+            parse_xfce_icon_theme(
+                "<channel name=\"xsettings\">\n  <property name=\"Net\" type=\"empty\">\n    <property name=\"IconThemeName\" type=\"string\" value=\"elementary-xfce\"/>\n  </property>\n</channel>\n"
+            )
+            .as_deref(),
+            Some("elementary-xfce")
+        );
+        assert_eq!(
+            parse_xfce_icon_theme("<property name=\"ThemeName\" value=\"Adwaita\"/>"),
+            None
+        );
     }
 }

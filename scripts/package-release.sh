@@ -27,6 +27,7 @@ install -d \
     "$stage/bin" \
     "$stage/config" \
     "$stage/share/applications" \
+    "$stage/share/gnome-shell/extensions/glassdock-bridge@glassdock.local" \
     "$stage/share/icons/hicolor/scalable/apps"
 
 install -m 755 target/release/glassdock       "$stage/bin/glassdock"
@@ -36,7 +37,10 @@ install -m 755 scripts/install.sh             "$stage/install.sh"
 install -m 755 scripts/uninstall.sh           "$stage/uninstall.sh"
 install -m 644 config/hyprland.conf.example   "$stage/config/hyprland.conf.example"
 install -m 644 config/pinned.example.json     "$stage/config/pinned.example.json"
+install -m 644 share/applications/glassdock.desktop          "$stage/share/applications/glassdock.desktop"
 install -m 644 share/applications/glassdock-settings.desktop "$stage/share/applications/glassdock-settings.desktop"
+install -m 644 share/gnome-shell/extensions/glassdock-bridge@glassdock.local/metadata.json "$stage/share/gnome-shell/extensions/glassdock-bridge@glassdock.local/metadata.json"
+install -m 644 share/gnome-shell/extensions/glassdock-bridge@glassdock.local/extension.js  "$stage/share/gnome-shell/extensions/glassdock-bridge@glassdock.local/extension.js"
 install -m 644 share/icons/hicolor/scalable/apps/glassdock.svg "$stage/share/icons/hicolor/scalable/apps/glassdock.svg"
 
 for sz in 16 24 32 48 64 128 256 512; do

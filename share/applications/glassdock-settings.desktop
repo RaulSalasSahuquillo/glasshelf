@@ -9,6 +9,6 @@ Exec=@BIN@ settings
 Icon=glassdock
 Terminal=false
 Categories=Settings;DesktopSettings;
-Keywords=dock;glassdock;hyprland;settings;
+Keywords=dock;glassdock;wayland;x11;hyprland;gnome;kde;plasma;cinnamon;mate;xfce;settings;
 StartupWMClass=glassdock-settings
 StartupNotify=true

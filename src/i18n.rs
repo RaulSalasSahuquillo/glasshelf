@@ -1,13 +1,16 @@
 //! Minimal localisation of the dock's own UI strings.
 //!
-//! English is the default; Spanish is used when the locale asks for it. Application
+//! English is the default; Spanish is used when requested. Application
 //! names and desktop actions come from the `.desktop` files, which are localised by
 //! the applications themselves, so they are not handled here.
 //!
-//! The language is taken from, in order: `GLASSDOCK_LANG`, `LC_ALL`, `LC_MESSAGES`,
-//! `LANG`. Anything that does not start with `es` falls back to English.
+//! Precedence order:
+//! 1. `GLASSDOCK_LANG` environment variable (explicit process override)
+//! 2. `"language"` in `settings.json` (set by the installer or `glassdock set-lang`)
+//! 3. System locale (`LC_ALL`, `LC_MESSAGES`, `LANG`)
+//! 4. English fallback
 
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lang {
@@ -72,23 +75,75 @@ pub fn parse_lang(locale: &str) -> Lang {
     }
 }
 
-/// Detects the language from the environment.
-pub fn detect() -> Lang {
-    for var in ["GLASSDOCK_LANG", "LC_ALL", "LC_MESSAGES", "LANG"] {
-        if let Ok(v) = std::env::var(var) {
-            let v = v.trim();
-            if !v.is_empty() && v != "C" && v != "POSIX" {
-                return parse_lang(v);
-            }
-        }
+fn resolve_with(env_override: Option<&str>, setting: Option<&str>, locale: Option<&str>) -> Lang {
+    fn nonempty(s: Option<&str>) -> Option<&str> {
+        s.map(str::trim).filter(|v| !v.is_empty() && *v != "C" && *v != "POSIX")
+    }
+    if let Some(v) = nonempty(env_override) {
+        return parse_lang(v);
+    }
+    if let Some(v) = nonempty(setting) {
+        return parse_lang(v);
+    }
+    if let Some(v) = nonempty(locale) {
+        return parse_lang(v);
     }
     Lang::En
 }
 
-/// The language of this process (detected once).
+fn first_nonempty_env(vars: &[&str]) -> Option<String> {
+    for var in vars {
+        if let Ok(v) = std::env::var(var) {
+            let trimmed = v.trim();
+            if !trimmed.is_empty() && trimmed != "C" && trimmed != "POSIX" {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// Resolves the UI language, giving `GLASSDOCK_LANG` priority over `settings.json`,
+/// then `LC_ALL` / `LC_MESSAGES` / `LANG`.
+pub fn resolve(setting: Option<&str>) -> Lang {
+    let env_override = first_nonempty_env(&["GLASSDOCK_LANG"]);
+    let locale = first_nonempty_env(&["LC_ALL", "LC_MESSAGES", "LANG"]);
+    resolve_with(env_override.as_deref(), setting, locale.as_deref())
+}
+
+/// Detects the language from the environment alone.
+pub fn detect() -> Lang {
+    resolve(None)
+}
+
+static ACTIVE_LANG: AtomicU8 = AtomicU8::new(0);
+
+/// Synchronizes the active UI language from `settings.json` (respecting `GLASSDOCK_LANG`).
+pub fn sync_from_settings(setting: Option<&str>) {
+    let code = match resolve(setting) {
+        Lang::En => 1,
+        Lang::Es => 2,
+    };
+    ACTIVE_LANG.store(code, Ordering::Relaxed);
+}
+
+/// The active language of this process.
 pub fn lang() -> Lang {
-    static LANG: OnceLock<Lang> = OnceLock::new();
-    *LANG.get_or_init(detect)
+    match ACTIVE_LANG.load(Ordering::Relaxed) {
+        1 => Lang::En,
+        2 => Lang::Es,
+        _ => {
+            let detected = detect();
+            ACTIVE_LANG.store(
+                match detected {
+                    Lang::En => 1,
+                    Lang::Es => 2,
+                },
+                Ordering::Relaxed,
+            );
+            detected
+        }
+    }
 }
 
 /// Translates `msg` into the language of this process.
@@ -125,7 +180,7 @@ pub fn translate(lang: Lang, msg: Msg) -> &'static str {
         (Lang::En, Msg::LiveGlass) => "Live glass",
         (Lang::En, Msg::LiveGlassHint) => "Shows what moves behind the dock as it happens",
         (Lang::En, Msg::OutlineSystem) => "Outline follows system colour",
-        (Lang::En, Msg::OutlineSystemHint) => "The edge takes the accent colour of the desktop (window border)",
+        (Lang::En, Msg::OutlineSystemHint) => "The edge takes the accent colour of the desktop",
         (Lang::En, Msg::Magnification) => "Magnification",
         (Lang::En, Msg::MagnificationHint) => "Icons grow as the pointer passes over them",
         (Lang::En, Msg::Zoom) => "Zoom level",
@@ -141,9 +196,9 @@ pub fn translate(lang: Lang, msg: Msg) -> &'static str {
         (Lang::En, Msg::HistoryCleared) => "History cleared",
         (Lang::En, Msg::SecEffects) => "Compositor effects",
         (Lang::En, Msg::BlurDock) => "Compositor blur behind the dock",
-        (Lang::En, Msg::BlurDockHint) => "Hyprland blurs what is behind the dock for real",
+        (Lang::En, Msg::BlurDockHint) => "The compositor blurs what is behind the dock (Hyprland, KDE)",
         (Lang::En, Msg::BlurOverview) => "Blur in the overview (overview3d)",
-        (Lang::En, Msg::BlurOverviewHint) => "Hyprland blurs the desktop behind the 3D overview",
+        (Lang::En, Msg::BlurOverviewHint) => "Blurs the desktop behind the 3D overview (Hyprland)",
         (Lang::Es, Msg::NewWindow) => "Nueva ventana",
         (Lang::Es, Msg::MinimizeOne) => "Minimizar",
         (Lang::Es, Msg::MinimizeAll) => "Minimizar todas",
@@ -170,7 +225,7 @@ pub fn translate(lang: Lang, msg: Msg) -> &'static str {
         (Lang::Es, Msg::LiveGlass) => "Cristal en vivo",
         (Lang::Es, Msg::LiveGlassHint) => "Muestra en tiempo real lo que se mueve detrás",
         (Lang::Es, Msg::OutlineSystem) => "Contorno con el color del sistema",
-        (Lang::Es, Msg::OutlineSystemHint) => "El borde toma el color de acento del escritorio (borde de ventana)",
+        (Lang::Es, Msg::OutlineSystemHint) => "El borde toma el color de acento del escritorio",
         (Lang::Es, Msg::Magnification) => "Ampliación",
         (Lang::Es, Msg::MagnificationHint) => "Los iconos crecen al pasar el puntero",
         (Lang::Es, Msg::Zoom) => "Nivel de zoom",
@@ -186,9 +241,9 @@ pub fn translate(lang: Lang, msg: Msg) -> &'static str {
         (Lang::Es, Msg::HistoryCleared) => "Historial borrado",
         (Lang::Es, Msg::SecEffects) => "Efectos del compositor",
         (Lang::Es, Msg::BlurDock) => "Desenfoque del compositor en el dock",
-        (Lang::Es, Msg::BlurDockHint) => "Hyprland difumina de verdad lo que hay detrás del dock",
+        (Lang::Es, Msg::BlurDockHint) => "El compositor difumina lo que hay detrás del dock (Hyprland, KDE)",
         (Lang::Es, Msg::BlurOverview) => "Desenfoque en la vista general (overview3d)",
-        (Lang::Es, Msg::BlurOverviewHint) => "Hyprland difumina el escritorio detrás de la vista general 3D",
+        (Lang::Es, Msg::BlurOverviewHint) => "Difumina el escritorio detrás de la vista general 3D (Hyprland)",
     }
 }
 
@@ -255,6 +310,16 @@ mod tests {
         assert_eq!(parse_lang("C.UTF-8"), Lang::En);
         assert_eq!(parse_lang("de_DE"), Lang::En);
         assert_eq!(parse_lang(""), Lang::En);
+    }
+
+    #[test]
+    fn resolve_uses_setting_when_env_override_absent() {
+        assert_eq!(resolve_with(None, Some("es"), Some("en_US.UTF-8")), Lang::Es);
+        assert_eq!(resolve_with(None, Some("en"), Some("es_ES.UTF-8")), Lang::En);
+        assert_eq!(resolve_with(Some("en"), Some("es"), Some("es_ES.UTF-8")), Lang::En);
+        assert_eq!(resolve_with(Some("es"), Some("en"), Some("en_US.UTF-8")), Lang::Es);
+        assert_eq!(resolve_with(None, None, Some("es_ES.UTF-8")), Lang::Es);
+        assert_eq!(resolve_with(None, None, Some("C")), Lang::En);
     }
 
     #[test]

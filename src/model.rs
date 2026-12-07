@@ -95,8 +95,12 @@ pub const SEED_CATEGORIES: &[(&str, &[&str])] = &[
             "foot.desktop",
             "org.gnome.Ptyxis.desktop",
             "org.gnome.Terminal.desktop",
+            "gnome-terminal.desktop",
             "org.kde.konsole.desktop",
             "xfce4-terminal.desktop",
+            "mate-terminal.desktop",
+            "tilix.desktop",
+            "terminator.desktop",
             "xterm.desktop",
         ],
     ),
@@ -119,8 +123,11 @@ pub const SEED_CATEGORIES: &[(&str, &[&str])] = &[
         &[
             "org.gnome.Nautilus.desktop",
             "thunar.desktop",
+            "org.xfce.thunar.desktop",
             "org.kde.dolphin.desktop",
             "nemo.desktop",
+            "caja.desktop",
+            "caja-browser.desktop",
             "pcmanfm.desktop",
         ],
     ),
@@ -133,6 +140,10 @@ pub const SEED_CATEGORIES: &[(&str, &[&str])] = &[
             "codium.desktop",
             "org.gnome.TextEditor.desktop",
             "org.kde.kate.desktop",
+            "org.kde.kwrite.desktop",
+            "xed.desktop",
+            "pluma.desktop",
+            "mousepad.desktop",
             "gedit.desktop",
         ],
     ),
@@ -151,6 +162,9 @@ pub const SEED_CATEGORIES: &[(&str, &[&str])] = &[
             "org.gnome.Settings.desktop",
             "systemsettings.desktop",
             "org.kde.systemsettings.desktop",
+            "cinnamon-settings.desktop",
+            "mate-control-center.desktop",
+            "xfce4-settings-manager.desktop",
         ],
     ),
 ];
@@ -544,6 +558,8 @@ impl Catalog {
                 ".local/share/icons/hicolor/128x128/apps",
                 ".config/gtk-4.0/settings.ini",
                 ".config/gtk-3.0/settings.ini",
+                ".config/kdeglobals",
+                ".config/xfce4/xfconf/xfce-perchannel-xml/xsettings.xml",
             ] {
                 hash_meta(&home.join(rel), &mut h);
             }
@@ -831,15 +847,53 @@ extern "C" {
 /// True when the dock itself set `__EGL_VENDOR_LIBRARY_FILENAMES` (to stay on the iGPU).
 static EGL_FORCED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Forces Mesa for this process's EGL unless the user already chose a vendor. Apps launched
-/// from the dock do not inherit it (see [`spawn_detached`]).
+fn is_hybrid_nvidia_system() -> bool {
+    let Ok(rd) = fs::read_dir("/sys/class/drm") else {
+        return false;
+    };
+    let mut has_igpu = false;
+    let mut has_nvidia = false;
+    for entry in rd.filter_map(|e| e.ok()) {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        // Only check top-level card devices (`card0`, `card1`, ...), not connector nodes (`card0-DP-1`).
+        if !name.starts_with("card") || name.contains('-') {
+            continue;
+        }
+        let Ok(vendor) = fs::read_to_string(entry.path().join("device/vendor")) else {
+            continue;
+        };
+        match vendor.trim().to_ascii_lowercase().as_str() {
+            "0x8086" | "0x1002" => has_igpu = true,
+            "0x10de" => has_nvidia = true,
+            _ => {}
+        }
+    }
+    has_igpu && has_nvidia
+}
+
+/// Forces Mesa for this process's EGL on hybrid-GPU laptops (Intel/AMD + NVIDIA) unless the user
+/// already chose a vendor, keeping the discrete NVIDIA GPU asleep. On single-GPU NVIDIA desktops
+/// or non-hybrid systems, EGL uses the system default vendor. Apps launched from the dock never
+/// inherit this override (see [`spawn_detached`]).
 pub fn force_mesa_egl() {
-    if std::env::var_os("__EGL_VENDOR_LIBRARY_FILENAMES").is_none() {
+    if std::env::var_os("__EGL_VENDOR_LIBRARY_FILENAMES").is_none() && is_hybrid_nvidia_system() {
         let mesa = "/usr/share/glvnd/egl_vendor.d/50_mesa.json";
         if std::path::Path::new(mesa).exists() {
             std::env::set_var("__EGL_VENDOR_LIBRARY_FILENAMES", mesa);
             EGL_FORCED.store(true, std::sync::atomic::Ordering::Relaxed);
         }
+    }
+}
+
+/// Reverts [`force_mesa_egl`] if EGL initialization failed with forced Mesa (for instance on an
+/// X11 session driven exclusively by the NVIDIA driver) so the caller can retry with default GLVND.
+pub fn unforce_mesa_egl() -> bool {
+    if EGL_FORCED.swap(false, std::sync::atomic::Ordering::Relaxed) {
+        std::env::remove_var("__EGL_VENDOR_LIBRARY_FILENAMES");
+        true
+    } else {
+        false
     }
 }
 

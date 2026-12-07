@@ -1,12 +1,12 @@
 [package]
 name = "glassdock"
-version = "0.8.0"
+version = "0.9.0"
 edition = "2021"
-description = "A liquid-glass dock for Hyprland with macOS-style magnification (GLES 3, wlr-layer-shell, Rust)"
+description = "A universal liquid-glass dock for Linux (Wayland & X11) with macOS-style magnification (GLES 3, Rust)"
 license = "MIT"
 readme = "README.md"
 repository = "https://github.com/OWNER/glassdock"
-keywords = ["hyprland", "wayland", "dock", "wlroots", "opengl"]
+keywords = ["dock", "linux", "wayland", "x11", "hyprland", "kde", "gnome", "opengl"]
 categories = ["gui"]
 
 [dependencies]
@@ -15,11 +15,15 @@ smithay-client-toolkit = { version = "0.20", default-features = false, features 
 wayland-client = "0.31"
 # `client_system` exposes the raw wl_display / wl_surface pointers that EGL needs.
 wayland-backend = { version = "0.3", features = ["client_system"] }
-wayland-protocols = { version = "0.32", features = ["client", "staging"] }    # fractional-scale, viewporter, cursor-shape
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }    # fractional-scale, viewporter, cursor-shape, ext-foreign-toplevel-list
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }             # screencopy, foreign-toplevel
+wayland-protocols-plasma = { version = "0.3", features = ["client"] }          # KDE Plasma Wayland window management & blur
 wayland-scanner = "0.31"                                                       # hyprland-toplevel-export-v1
 bitflags = "2"
 wayland-sys = { version = "0.31", features = ["client", "egl", "dlopen"] }     # wl_egl_window
+# X11: pure-Rust protocol client (RandR, Shape, XFixes, Composite, Render) + runtime libX11 loader for EGL.
+x11rb = { version = "0.13", features = ["randr", "shape", "xfixes", "composite", "render"] }
+libloading = "0.8"
 # OpenGL ES 3 through EGL.
 khronos-egl = { version = "6", features = ["dynamic"] }
 glow = "0.17"

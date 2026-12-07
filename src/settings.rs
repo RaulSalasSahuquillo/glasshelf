@@ -65,7 +65,7 @@ use wayland_client::{
     Connection, Dispatch, Proxy, QueueHandle, WEnum,
 };
 
-const APP_ID: &str = "glassdock-settings";
+pub(crate) const APP_ID: &str = "glassdock-settings";
 const BTN_LEFT: u32 = 0x110;
 const KEY_ESC: u32 = 1;
 const KEY_W: u32 = 17;
@@ -76,8 +76,8 @@ const XKB_MOD_CONTROL: u32 = 1 << 2;
 // Geometry (logical px). Everything below is pure and unit tested.
 // ---------------------------------------------------------------------------------------------
 
-const WIN_W: f32 = 560.0;
-const WIN_H: f32 = 868.0;
+pub(crate) const WIN_W: f32 = 560.0;
+pub(crate) const WIN_H: f32 = 868.0;
 /// Matches Hyprland's `decoration:rounding` on this setup: the compositor blurs (and clips) the
 /// window with that radius, a larger one would leave blurred corners poking out of the glass.
 const WIN_RADIUS: f32 = 12.0;
@@ -114,7 +114,7 @@ const CLEAR_H: f32 = 34.0;
 const CLOSE_D: f32 = 14.0;
 const ZOOM_STEP: f32 = 0.05;
 const RELOAD_INTERVAL: Duration = Duration::from_millis(80);
-const CLEARED_FOR: Duration = Duration::from_secs(2);
+pub(crate) const CLEARED_FOR: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 struct Rect {
@@ -159,7 +159,7 @@ impl Rect {
 
 /// Everything the pointer can interact with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Ctl {
+pub(crate) enum Ctl {
     Close,
     Magnification,
     Zoom,
@@ -258,9 +258,9 @@ const ROW_HEIGHTS: [f32; ROW_N] = [
 const SECTIONS: [(usize, usize); 3] = [(ROW_POS, 7), (ROW_REC, 3), (ROW_BLUR_DOCK, 2)];
 
 #[derive(Clone, Debug, PartialEq)]
-struct Layout {
-    w: f32,
-    h: f32,
+pub(crate) struct Layout {
+    pub(crate) w: f32,
+    pub(crate) h: f32,
     close: Rect,
     heads: [Rect; 3],
     cards: [Rect; 3],
@@ -271,7 +271,7 @@ struct Layout {
 impl Layout {
     /// Lays the page out for a window of `w` x `h`. The cards are centred and capped in width, so a
     /// compositor that hands us a different size (tiling) still gets a sane page.
-    fn new(w: f32, h: f32) -> Layout {
+    pub(crate) fn new(w: f32, h: f32) -> Layout {
         let cw = (w - 2.0 * SIDE_MIN).clamp(0.0, CARD_MAX_W);
         let cx = ((w - cw) * 0.5).max(0.0);
         let mut y = TITLE_H;
@@ -581,13 +581,13 @@ fn fit_ellipsis(text: &str, max_w: f32, mut measure: impl FnMut(&str) -> f32) ->
 /// Rate limiter for `reload` messages while a slider is dragged: at most one per interval, and
 /// the last value is never lost (a timer sends the pending one).
 #[derive(Default)]
-struct ReloadGate {
+pub(crate) struct ReloadGate {
     last: Option<Instant>,
     pending: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum Gate {
+pub(crate) enum Gate {
     SendNow,
     /// Send later: arm a timer for this long.
     Schedule(Duration),
@@ -596,7 +596,7 @@ enum Gate {
 }
 
 impl ReloadGate {
-    fn change(&mut self, now: Instant) -> Gate {
+    pub(crate) fn change(&mut self, now: Instant) -> Gate {
         match self.last {
             Some(t) if now.duration_since(t) < RELOAD_INTERVAL => {
                 if self.pending {
@@ -614,7 +614,7 @@ impl ReloadGate {
         }
     }
     /// The armed timer fired: true if a reload should be sent now.
-    fn timer_fired(&mut self, now: Instant) -> bool {
+    pub(crate) fn timer_fired(&mut self, now: Instant) -> bool {
         if self.pending {
             self.pending = false;
             self.last = Some(now);
@@ -624,7 +624,7 @@ impl ReloadGate {
         }
     }
     /// A reload is sent unconditionally (end of a drag, a click): resets the window.
-    fn force(&mut self, now: Instant) {
+    pub(crate) fn force(&mut self, now: Instant) {
         self.pending = false;
         self.last = Some(now);
     }
@@ -636,29 +636,29 @@ impl ReloadGate {
 
 /// What the shell has to do after an input event.
 #[derive(Default, Debug, PartialEq, Eq)]
-struct Effects {
-    save: bool,
+pub(crate) struct Effects {
+    pub(crate) save: bool,
     /// Send `reload` right now.
-    reload_now: bool,
+    pub(crate) reload_now: bool,
     /// Send `reload`, rate limited (slider drag).
-    reload_soon: bool,
-    clear_history: bool,
-    close: bool,
-    move_window: bool,
-    redraw: bool,
+    pub(crate) reload_soon: bool,
+    pub(crate) clear_history: bool,
+    pub(crate) close: bool,
+    pub(crate) move_window: bool,
+    pub(crate) redraw: bool,
 }
 
-struct Ui {
-    s: Settings,
-    lay: Layout,
-    hover: Option<Ctl>,
+pub(crate) struct Ui {
+    pub(crate) s: Settings,
+    pub(crate) lay: Layout,
+    pub(crate) hover: Option<Ctl>,
     pressed: Option<Ctl>,
     /// "History cleared" is showing instead of the button label.
-    cleared: bool,
+    pub(crate) cleared: bool,
 }
 
 impl Ui {
-    fn new(s: Settings, lay: Layout) -> Ui {
+    pub(crate) fn new(s: Settings, lay: Layout) -> Ui {
         Ui {
             s,
             lay,
@@ -676,7 +676,7 @@ impl Ui {
         slider_track(&self.lay.rows[ROW_ZOOM])
     }
 
-    fn press(&mut self, x: f32, y: f32) -> Effects {
+    pub(crate) fn press(&mut self, x: f32, y: f32) -> Effects {
         let mut fx = Effects {
             redraw: true,
             ..Effects::default()
@@ -702,7 +702,7 @@ impl Ui {
         fx
     }
 
-    fn motion(&mut self, x: f32, y: f32) -> Effects {
+    pub(crate) fn motion(&mut self, x: f32, y: f32) -> Effects {
         let mut fx = Effects::default();
         // While dragging the slider the pointer may be anywhere (it is grabbed), keep following it.
         if self.pressed == Some(Ctl::Zoom) {
@@ -722,7 +722,7 @@ impl Ui {
         fx
     }
 
-    fn release(&mut self, x: f32, y: f32) -> Effects {
+    pub(crate) fn release(&mut self, x: f32, y: f32) -> Effects {
         let mut fx = Effects {
             redraw: true,
             ..Effects::default()
@@ -747,7 +747,7 @@ impl Ui {
         fx
     }
 
-    fn leave(&mut self) -> Effects {
+    pub(crate) fn leave(&mut self) -> Effects {
         let mut fx = Effects {
             redraw: self.hover.is_some() || self.pressed.is_some(),
             ..Effects::default()
@@ -765,7 +765,7 @@ impl Ui {
 // ---------------------------------------------------------------------------------------------
 
 /// Smoothed values the renderer reads. Every one follows a target derived from `Ui`.
-struct Anims {
+pub(crate) struct Anims {
     hover: [f32; CTL_COUNT],
     press: [f32; CTL_COUNT],
     /// Slide position of the toggles.
@@ -775,15 +775,15 @@ struct Anims {
     cleared: f32,
 }
 
-struct Targets {
-    hover: [f32; CTL_COUNT],
-    press: [f32; CTL_COUNT],
-    on: [f32; 8],
-    en: [f32; 4],
-    cleared: f32,
+pub(crate) struct Targets {
+    pub(crate) hover: [f32; CTL_COUNT],
+    pub(crate) press: [f32; CTL_COUNT],
+    pub(crate) on: [f32; 8],
+    pub(crate) en: [f32; 4],
+    pub(crate) cleared: f32,
 }
 
-fn targets(ui: &Ui) -> Targets {
+pub(crate) fn targets(ui: &Ui) -> Targets {
     let f = |b: bool| b as u32 as f32;
     let mut hover = [0.0; CTL_COUNT];
     let mut press = [0.0; CTL_COUNT];
@@ -819,7 +819,7 @@ fn targets(ui: &Ui) -> Targets {
 
 impl Anims {
     /// Starts settled on the targets (no animation when the window opens).
-    fn new(ui: &Ui) -> Anims {
+    pub(crate) fn new(ui: &Ui) -> Anims {
         let t = targets(ui);
         Anims {
             hover: t.hover,
@@ -830,12 +830,21 @@ impl Anims {
         }
     }
 
-    fn snap(&mut self, ui: &Ui) {
+    pub(crate) fn snap(&mut self, ui: &Ui) {
         *self = Anims::new(ui);
     }
 
+    pub(crate) fn is_busy(&self, ui: &Ui) -> bool {
+        let t = targets(ui);
+        self.hover != t.hover
+            || self.press != t.press
+            || self.on != t.on
+            || self.en != t.en
+            || self.cleared != t.cleared
+    }
+
     /// Advances by `dt` seconds; returns true while anything still moves.
-    fn step(&mut self, ui: &Ui, dt: f32) -> bool {
+    pub(crate) fn step(&mut self, ui: &Ui, dt: f32) -> bool {
         let t = targets(ui);
         let mut busy = false;
         let mut go = |cur: &mut f32, target: f32, tau: f32| {
@@ -864,7 +873,7 @@ impl Anims {
 // ---------------------------------------------------------------------------------------------
 
 #[derive(Clone, Debug, PartialEq)]
-enum DebugCmd {
+pub(crate) enum DebugCmd {
     Toggle(Ctl),
     Slider(f32),
     Count(u32),
@@ -899,7 +908,7 @@ fn parse_ctl(s: &str) -> Option<Ctl> {
 
 /// Parses `GLASSDOCK_SETTINGS_DEBUG`, e.g. `toggle:mag,slider:0.6,hover:clear,press:plus,cleared,@800:toggle:rec`.
 /// Only used to put the window into a state without a mouse (screenshots); unknown items are ignored.
-fn parse_debug(spec: &str) -> Vec<(u64, DebugCmd)> {
+pub(crate) fn parse_debug(spec: &str) -> Vec<(u64, DebugCmd)> {
     let mut out = vec![];
     for item in spec.split(',') {
         // `@800:toggle:mag` applies the command 800 ms after the start (to exercise the animations).
@@ -935,7 +944,7 @@ fn parse_debug(spec: &str) -> Vec<(u64, DebugCmd)> {
 
 /// Applies debug commands to the in-memory state only (nothing is saved, nothing is reloaded).
 /// Returns a forced scale, if any.
-fn apply_debug(ui: &mut Ui, cmds: &[DebugCmd]) -> Option<f32> {
+pub(crate) fn apply_debug(ui: &mut Ui, cmds: &[DebugCmd]) -> Option<f32> {
     let mut scale = None;
     for c in cmds {
         match c {
@@ -1141,7 +1150,7 @@ struct UiLocs {
 }
 
 /// Draws a `Ui` snapshot. Owns the GL objects (created with the context current).
-struct Renderer {
+pub(crate) struct Renderer {
     gfx: Gfx,
     prog: glow::Program,
     locs: UiLocs,
@@ -1158,7 +1167,7 @@ struct Canvas {
 }
 
 impl Renderer {
-    fn new(gl: glow::Context) -> Result<Renderer> {
+    pub(crate) fn new(gl: glow::Context) -> Result<Renderer> {
         // The glass shader is not used by this window, so the cheap fallback program is enough.
         let gfx = Gfx::new(gl, None, None)?;
         // SAFETY: plain GL calls; the context created by `ensure_egl` is current on this thread.
@@ -1221,7 +1230,7 @@ impl Renderer {
     }
 
     /// Forgets cached text (its pixel size depends on the scale).
-    fn clear_text_cache(&mut self) {
+    pub(crate) fn clear_text_cache(&mut self) {
         for (_, t) in self.labels.drain() {
             self.gfx.delete_tex(t.tex);
         }
@@ -1344,7 +1353,7 @@ impl Renderer {
         out
     }
 
-    fn frame(&mut self, bw: i32, bh: i32, scale: f32, ui: &Ui, an: &Anims, active: bool) {
+    pub(crate) fn frame(&mut self, bw: i32, bh: i32, scale: f32, ui: &Ui, an: &Anims, active: bool) {
         self.gfx.begin_frame(bw, bh);
         let cv = Canvas {
             surf: (bw as f32, bh as f32),
@@ -1876,15 +1885,46 @@ pub fn run() -> Result<()> {
     // run just brings the open window to the front.
     let _lock = single_instance();
     if matches!(_lock, Lock::Busy) {
-        let _ = std::process::Command::new("hyprctl")
-            .args(["dispatch", "focuswindow", "class:^glassdock-settings$"])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status();
+        if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some_and(|v| !v.is_empty()) {
+            let _ = std::process::Command::new("hyprctl")
+                .args(["dispatch", "focuswindow", "class:^glassdock-settings$"])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+        } else if std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty()) {
+            use x11rb::connection::Connection as _;
+            if let Ok((conn, screen_num)) = x11rb::rust_connection::RustConnection::connect(None) {
+                if let Some(screen) = conn.setup().roots.get(screen_num) {
+                    if let Ok(atoms) = crate::x11_wm::Atoms::intern(&conn) {
+                        crate::x11_wm::focus_window_by_class(&conn, screen.root, &atoms, APP_ID);
+                    }
+                }
+            }
+        }
         return Ok(());
     }
-    // Same as the dock: keep a discrete NVIDIA GPU asleep, use Mesa for EGL unless overridden.
+    // Same as the dock: keep a discrete NVIDIA GPU asleep on hybrid systems.
     crate::model::force_mesa_egl();
+    let backend = crate::desktop::select_settings_backend();
+    match backend {
+        crate::desktop::DisplayBackend::Wayland => {
+            if crate::desktop::forced_backend().is_none() {
+                match run_wayland() {
+                    Ok(()) => return Ok(()),
+                    Err(e) if std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty()) => {
+                        eprintln!("glassdock settings: Wayland failed ({e}), trying X11");
+                        return crate::settings_x11::run_x11();
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+            run_wayland()
+        }
+        crate::desktop::DisplayBackend::X11 => crate::settings_x11::run_x11(),
+    }
+}
+
+fn run_wayland() -> Result<()> {
     let conn = Connection::connect_to_env().map_err(|e| anyhow!("no Wayland connection: {e}"))?;
     let (globals, event_queue) = registry_queue_init::<SettingsApp>(&conn).map_err(|e| anyhow!("registry: {e}"))?;
     let qh = event_queue.handle();
@@ -1902,6 +1942,9 @@ pub fn run() -> Result<()> {
     // (both live until the end of this function).
     let egl = unsafe { gfx::EglCtx::new(wl_display)? };
 
+    let settings = Settings::load();
+    crate::i18n::sync_from_settings(settings.language.as_deref());
+
     let surface = compositor.create_surface(&qh);
     let viewport = viewporter.as_ref().map(|v| v.get_viewport(&surface, &qh, ()));
     let frac = frac_mgr.as_ref().map(|m| m.get_fractional_scale(&surface, &qh, ()));
@@ -1913,7 +1956,6 @@ pub fn run() -> Result<()> {
     window.set_max_size(Some((WIN_W as u32, WIN_H as u32)));
     window.commit();
 
-    let settings = Settings::load();
     let lay = Layout::new(WIN_W, WIN_H);
     let mut ui = Ui::new(settings, lay);
     let mut forced_scale = None;

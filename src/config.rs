@@ -80,6 +80,22 @@ pub struct Settings {
     pub blur_dock: bool,
     /// Hyprland's blur behind the 3D overview (`overview3d` layer). Same mechanism.
     pub blur_overview: bool,
+    /// Optional explicit UI language (`"en"` or `"es"`). `None` follows the system locale.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+}
+
+/// Normalizes a configured language tag to `"en"` or `"es"`, returning `None` for `"auto"` or
+/// unrecognized values.
+pub fn normalize_language(raw: &str) -> Option<String> {
+    let s = raw.trim().to_ascii_lowercase();
+    if s == "en" || s.starts_with("en_") || s.starts_with("en-") {
+        Some("en".to_string())
+    } else if s == "es" || s.starts_with("es_") || s.starts_with("es-") {
+        Some("es".to_string())
+    } else {
+        None
+    }
 }
 
 impl Default for Settings {
@@ -96,6 +112,7 @@ impl Default for Settings {
             recommended_count: RECOMMENDED_DEFAULT,
             blur_dock: false,
             blur_overview: false,
+            language: None,
         }
     }
 }
@@ -116,6 +133,7 @@ impl Settings {
         }
         self.zoom = self.zoom.clamp(ZOOM_MIN, ZOOM_MAX);
         self.recommended_count = self.recommended_count.clamp(RECOMMENDED_MIN, RECOMMENDED_MAX);
+        self.language = self.language.as_deref().and_then(normalize_language);
     }
 
     /// Loads the settings; a missing or corrupt file gives the defaults. Never fails.
@@ -163,6 +181,9 @@ impl Settings {
             }
             if let Some(b) = o.get("blur_overview").and_then(|v| v.as_bool()) {
                 s.blur_overview = b;
+            }
+            if let Some(l) = o.get("language").and_then(|v| v.as_str()) {
+                s.language = normalize_language(l);
             }
         }
         s.clamp();
@@ -409,10 +430,35 @@ mod tests {
             recommended_count: 2,
             blur_dock: true,
             blur_overview: true,
+            language: Some("es".into()),
         };
         s.save_to(&p).unwrap();
         assert_eq!(Settings::load_from(&p), s);
         assert!(!p.with_extension("json.tmp").exists());
+    }
+
+    #[test]
+    fn language_defaults_to_none_and_reads_valid_keys() {
+        let d = tmp("language");
+        assert_eq!(Settings::default().language, None);
+        std::fs::write(d.join("a.json"), r#"{ "zoom": 2.0 }"#).unwrap();
+        assert_eq!(Settings::load_from(&d.join("a.json")).language, None);
+        for (raw, want) in [
+            ("en", Some("en")),
+            ("EN_US", Some("en")),
+            ("es", Some("es")),
+            ("es_ES.UTF-8", Some("es")),
+            ("auto", None),
+            ("fr", None),
+        ] {
+            std::fs::write(d.join("b.json"), format!(r#"{{ "language": "{raw}" }}"#)).unwrap();
+            assert_eq!(Settings::load_from(&d.join("b.json")).language.as_deref(), want);
+        }
+        std::fs::write(d.join("c.json"), r#"{ "language": 42 }"#).unwrap();
+        assert_eq!(Settings::load_from(&d.join("c.json")).language, None);
+        let p = d.join("omitted.json");
+        Settings::default().save_to(&p).unwrap();
+        assert!(!std::fs::read_to_string(&p).unwrap().contains("\"language\""));
     }
 
     #[test]

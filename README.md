@@ -1,18 +1,18 @@
 <div align="center">
 
-<img src="docs/assets/hero.svg" alt="GlassDock: a liquid-glass dock for Hyprland" width="100%">
+<img src="docs/assets/hero.svg" alt="GlassDock: a universal liquid-glass dock for Linux" width="100%">
 
 <br>
 
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![Rust](https://img.shields.io/badge/rust-stable-orange.svg)
-![Wayland](https://img.shields.io/badge/wayland-wlr--layer--shell-5e81ac.svg)
-![Hyprland](https://img.shields.io/badge/hyprland-0.53-58e1ff.svg)
+![Wayland](https://img.shields.io/badge/wayland-layer--shell%20%7C%20xdg--shell-5e81ac.svg)
+![X11](https://img.shields.io/badge/x11-EWMH%20%7C%20XComposite-4c566a.svg)
 
-**A floating dock for [Hyprland](https://hyprland.org) with macOS-style magnification, auto-hide and a
-"Liquid Glass" material that really refracts what is behind it.**
-One small Rust binary. No GTK, no Qt, no toolkit: it draws itself with OpenGL ES.
+**A universal floating dock for Linux (Wayland & X11) with macOS-style magnification, auto-hide and a
+"Liquid Glass" material — working across Hyprland, KDE Plasma, GNOME, Cinnamon, MATE, XFCE, Sway and more.**
+One small Rust binary. No GTK, no Qt, no toolkit: it draws itself with OpenGL ES 3.
 
 </div>
 
@@ -85,51 +85,76 @@ The same dock over four different backdrops (rendered by the real shader, no moc
 
 ### How a frame is made
 
-<img src="docs/assets/architecture.svg" alt="Diagram: Hyprland events, screen captures and pointer input feed the model, the layout and a GLES 3 renderer that draws into layer-shell surfaces" width="100%">
+<img src="docs/assets/architecture.svg" alt="Diagram: Wayland and X11 window events, backdrop captures and pointer input feed the shared core and GLES 3 renderer, which draws one layer-shell or X11 dock surface per screen" width="100%">
 
 More detail in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+## Desktop & Distro Compatibility
+
+GlassDock builds with **zero C `-dev` headers** (only a stable Rust toolchain is needed to compile) and picks the right display backend automatically (`GLASSDOCK_BACKEND=auto`):
+
+| Environment | Backend | Window Tracking & Actions | Blur / Glass |
+| --- | --- | --- | --- |
+| **Hyprland** | Wayland (`wlr-layer-shell`) | Full (Hyprland IPC + `hyprland-toplevel-export-v1` previews) | Real compositor blur (`blur_dock`) + `wlr-screencopy` refraction |
+| **KDE Plasma (Wayland)** | Wayland (`wlr-layer-shell`) | Full (`org_kde_plasma_window_management`) | Real KWin blur (`org_kde_kwin_blur_manager`) + frosted glass |
+| **KDE Plasma (X11)** | X11 (32-bit ARGB) | Full (EWMH + XComposite thumbnails) | Real KWin blur (`_KDE_NET_WM_BLUR_BEHIND_REGION`) + backdrop capture |
+| **Sway, River, Labwc, Wayfire, Niri, COSMIC** | Wayland (`wlr-layer-shell`) | Full (`zwlr_foreign_toplevel_manager_v1`) | `wlr-screencopy` refraction or frosted glass |
+| **GNOME (X11)** | X11 (32-bit ARGB) | Full (EWMH + XComposite thumbnails) | Backdrop capture + frosted glass |
+| **GNOME (Wayland)** | XWayland (auto-detected) + native Wayland settings | XWayland windows via EWMH; **all native + XWayland windows** with optional `--gnome-extension` | Frosted glass |
+| **Cinnamon, MATE, XFCE, Budgie, LXQt** | X11 (32-bit ARGB) | Full (EWMH + XComposite thumbnails) | Backdrop capture + frosted glass |
+| **i3, bspwm, Openbox, AwesomeWM** | X11 (32-bit ARGB) | Full (EWMH; thumbnails when a compositor such as picom is running) | Backdrop capture + frosted glass |
 
 ## Requirements
 
 | What | Why |
 | --- | --- |
-| **Hyprland** (developed on 0.53) | `wlr-layer-shell`, `wlr-screencopy` and the IPC sockets. Other wlroots compositors may work, but are untested. |
-| **Rust** (stable, 2021 edition) | To build. |
-| **EGL + OpenGL ES 3.0** (`libEGL`, `libwayland-egl`, Mesa or a vendor driver) | Rendering. |
-| `rofi` *(optional)* | The `+` button uses it to pick an app to pin. |
-| `gio` from GLib *(optional but recommended)* | Launches `.desktop` entries. |
+| **Linux** (Wayland or X11) | Composited session recommended for transparent glass & shadows (`picom` on bare X11 WMs). |
+| **Rust** (stable, 2021 edition) | Only needed when building from source (zero C `-dev` packages required). |
+| **EGL + OpenGL ES 3.0** + `libwayland-egl` / `libX11` | Runtime rendering (`libegl1`, `libwayland-egl1`, `libx11-6`). |
+| `rofi`, `fuzzel`, `wofi`, `zenity`, `kdialog`, or `dmenu` *(optional)* | Used by the `+` button to pick an app to pin. |
+| `gio` from GLib *(optional, preinstalled on most DEs)* | Launches `.desktop` entries (falls back to direct `Exec`). |
 | `socat` *(optional)* | Used by `glassdockctl`; Python 3 is the fallback. |
 
-GlassDock needs `wlr-screencopy`, which GNOME and KDE do not offer, so it is a Hyprland (and
-wlroots) tool by design.
+Runtime packages by distribution:
+
+```bash
+# Debian / Ubuntu / Linux Mint / Pop!_OS
+sudo apt install libegl1 libwayland-egl1 libx11-6 zenity
+
+# Arch Linux / EndeavourOS / CachyOS / Manjaro
+sudo pacman -S libglvnd wayland libx11 zenity
+
+# Fedora
+sudo dnf install mesa-libEGL wayland-devel libX11 zenity
+
+# openSUSE Tumbleweed / Leap
+sudo zypper install libEGL1 libwayland-egl1 libX11-6 zenity
+```
 
 ## Install
 
 ```bash
 git clone https://github.com/RaulSalasSahuquillo/glassdock.git
 cd glassdock
-./scripts/install.sh
+./scripts/install.sh --autostart
 ```
 
-That builds a release binary and installs it into `~/.local` (binaries in `~/.local/bin`, examples in
-`~/.local/share/glassdock`). It does **not** touch your Hyprland configuration.
+`./scripts/install.sh` starts with a language selection screen (**English** or **Español**) before installing, runs the setup in the chosen language, builds a release binary and installs into `~/.local` (`~/.local/bin`, `~/.local/share/applications`, icons) with GlassDock configured for that language. With `--autostart` it adds an XDG autostart entry (`~/.config/autostart/glassdock.desktop`) on GNOME, KDE Plasma, Cinnamon, MATE, XFCE, etc., or `exec-once = glassdock-launch` in `hyprland.conf` when running on Hyprland.
 
-Then either start it by hand from inside your Hyprland session:
+On **GNOME Wayland**, pass `--gnome-extension` as well if you want native Wayland windows tracked in the dock (GNOME Shell does not implement `wlr-foreign-toplevel`):
+
+```bash
+./scripts/install.sh --autostart --gnome-extension
+gnome-extensions enable glassdock-bridge@glassdock.local
+```
+
+Start it immediately from inside your session:
 
 ```bash
 glassdock-launch &
 ```
 
-or let Hyprland start it. Add this line to `~/.config/hypr/hyprland.conf`:
-
-```ini
-exec-once = glassdock-launch
-```
-
-Prefer to let the installer do it? `./scripts/install.sh --autostart` appends that line (and makes a
-timestamped backup of your config first).
-
-Other options: `--prefix /usr/local`, `--no-build`, `--hypr-conf <file>`. To remove everything:
+Other installer options: `--lang en|es` (skip the language screen), `--prefix /usr/local`, `--no-build`, `--hypr-conf <file>`. To change language after installing: `glassdock set-lang en|es|auto`. To remove everything:
 `./scripts/uninstall.sh` (add `--purge` to also delete your settings, pinned apps and usage history).
 
 ### Try it without installing
@@ -148,7 +173,7 @@ GLASSDOCK_BIN=target/release/glassdock scripts/glassdock-launch
 | Drag a pinned icon | Reorder the dock. Drop it where you want it; the order is saved. |
 | Right-click an icon | Menu: new window, desktop actions, minimize or close (one or all windows), move left or right, pin or unpin, dock settings. |
 | Right-click a recommended icon | Keep it in the dock, or remove it from the recommendations. |
-| Click `+` | Pick an installed app to pin (needs `rofi`). |
+| Click `+` | Pick an installed app to pin (uses `rofi`, `fuzzel`, `wofi`, `zenity`, `kdialog`, or `dmenu`). |
 | Right-click `+` | Open the dock settings. |
 
 Pinned apps are stored in `~/.config/glassdock/pinned.json`. The first run seeds a generic set of
@@ -179,32 +204,34 @@ open "GlassDock Settings" from your launcher. Changes apply immediately.
 | --- | --- | --- |
 | Position on screen | bottom | Bottom, top, left or right edge (`"position"` in `settings.json`). Icons run vertically on the sides and grow away from the edge. |
 | Hide automatically | on | The dock slides in at its screen edge. Off: it stays visible and windows make room for it. |
-| Live glass | on | Hyprland blurs what is behind the dock every frame, so moving content shows through. Needs the `glassdock-live` layer rule from [`config/hyprland.conf.example`](config/hyprland.conf.example). Off: the lensed refraction of a snapshot taken when the dock appears. |
-| Outline follows system colour | off | The glass edge takes the desktop accent: Hyprland's `general:col.active_border` (first and last colour, 45deg gradient), so themes and wallpaper colour sync show on the dock. Re-read on reveal, on config reload and on `glassdockctl color`; fades in 250 ms. Also `"outline_system": true` in `settings.json`. |
+| Live glass | on | Uses live compositor blur where supported (Hyprland with the `glassdock-live` layer rule from [`config/hyprland.conf.example`](config/hyprland.conf.example), or KDE Plasma KWin blur natively on Wayland and X11) or standalone frosted glass elsewhere, so moving content stays clean behind the dock. Off: lensed refraction of a backdrop snapshot (`wlr-screencopy` on wlroots/Hyprland or X11 capture) taken when the dock appears. |
+| Outline follows system colour | off | The glass edge takes your desktop's accent colour automatically (Hyprland `general:col.active_border`, XDG Desktop Portal, KDE `kdeglobals`, GNOME 47+ `gsettings`, or GTK CSS), or falls back to the accent picker. Re-read on reveal, config changes and `glassdockctl color`; fades in 250 ms. Also `"outline_system": true` in `settings.json`. |
 | Magnification | on | Icons grow under the pointer. |
 | Zoom level | 1.78x | Peak size of the magnification (1.25x to 5x). |
-| Window previews | on | Hovering an open app shows live thumbnails of its windows (`hyprland-toplevel-export-v1`); click a card to focus that window or its `×` button to close it (`"window_preview"` in `settings.json`). |
+| Window previews | on | Hovering an open app shows live window thumbnails on Hyprland (`hyprland-toplevel-export-v1`) and composited X11 (`XComposite`), or interactive window cards (icon, title, focus, close) on other desktops (`"window_preview"` in `settings.json`). |
 | Show recommended apps | on | The section described above. |
 | Number of recommended apps | 3 | 1 to 5. |
-| Compositor blur behind the dock | off | Hyprland's own blur under the dock capsule (`"blur_dock"`). See *Compositor effects* below. |
-| Blur in the overview (overview3d) | off | Hyprland's blur under the 3D overview (`"blur_overview"`). See below. |
+| Compositor blur behind the dock | off | Real compositor blur behind the dock capsule (`"blur_dock"`). Automatically enables KWin blur on KDE Plasma (Wayland & X11) and manages `dock-effects.conf` on Hyprland (see *Compositor effects* below). |
+| Blur in the overview (overview3d) | off | Hyprland's blur under the optional `overview3d` overlay (`"blur_overview"`). See below. |
 
-**Outline colour, how it works.** With the option on, the dock reads the active window border of
-Hyprland (`hyprctl getoption general:col.active_border`: the first and second colour of the
-gradient, any alpha is ignored) through its own IPC at start, when the option changes, each time the
-dock is revealed, on `configreloaded`, and on `glassdockctl color` (the desktop's theme script calls
-it after changing the colours, never waiting for it). The ring is tinted along a 45deg gradient over
-the panel (first colour bottom-left, second top-right); it replaces part of the white rim light
-instead of adding a neon line, is a little stronger on the lit sides, and a colour that is too dark
-is brightened (hue kept) so it stays visible on dark and bright backdrops. Changes fade over 250 ms;
-nothing polls and nothing redraws while the dock rests.
+**Outline colour, how it works.** With the option on, the dock detects your desktop's accent colour
+at start, when the option changes, each time the dock is revealed, and on `glassdockctl color`:
+on Hyprland it reads `general:col.active_border` (first and second colour of the gradient, ignoring
+alpha, also updated on `configreloaded`); on other desktops it queries the XDG Desktop Portal
+(`org.freedesktop.appearance.accent-color`), KDE (`kdeglobals`), GNOME (`org.gnome.desktop.interface`),
+or GTK CSS. The ring is tinted smoothly over the panel (along a 45deg gradient when two colours are
+available); it replaces part of the white rim light instead of adding a neon line, is slightly
+stronger on the lit sides, and dark colours are brightened (preserving hue) so it stays visible on
+dark and bright backdrops. Changes fade over 250 ms; nothing polls and nothing redraws while the
+dock rests.
 
-**Compositor effects.** The two last switches (card "Compositor effects" in the settings window)
-do not use `hyprctl keyword`: changing layer rules live can abort Hyprland 0.53 while layer surfaces
-are mapped. Instead the dock writes the rules into `~/.config/hypr/dock-effects.conf` (atomically,
-only when the content changes), and asks Hyprland for a `reload` after a 600 ms debounce (never
-more than one every 2 s). Add this line to `hyprland.conf`, **after** any `layerrule` that sets
-`blur = off` for `glassdock` (later rules win):
+**Compositor effects.** On KDE Plasma (Wayland and X11), native KWin blur behind the dock works
+automatically with no extra configuration file. On Hyprland, the two last switches (card "Compositor
+effects" in the settings window) do not use `hyprctl keyword`: changing layer rules live can abort
+Hyprland 0.53 while layer surfaces are mapped. Instead the dock writes the rules into
+`~/.config/hypr/dock-effects.conf` (atomically, only when the content changes), and asks Hyprland
+for a `reload` after a 600 ms debounce (never more than one every 2 s). Add this line to
+`hyprland.conf`, **after** any `layerrule` that sets `blur = off` for `glassdock` (later rules win):
 
 ```
 source = ~/.config/hypr/dock-effects.conf
@@ -225,8 +252,10 @@ the change within two seconds (or run `glassdockctl reload`).
 
 ### Minimizing
 
-Hyprland has no "minimize". The menu entry (and the example binds in
-[`config/hyprland.conf.example`](config/hyprland.conf.example)) move a window to a special workspace;
+On standard Wayland and EWMH desktops (KDE Plasma, GNOME, Cinnamon, MATE, XFCE, Sway, etc.),
+GlassDock uses native window minimization (`minimize` / `unminimize`). Hyprland has no built-in
+"minimize", so on Hyprland the menu entry (and the example binds in
+[`config/hyprland.conf.example`](config/hyprland.conf.example)) moves a window to `special:minimized`;
 clicking its icon in the dock brings it back.
 
 ### Controlling a running dock
@@ -243,11 +272,12 @@ glassdockctl quit                # stop the dock (the launcher will not restart 
 ## Configuration
 
 Behaviour is set in the settings window (stored in `settings.json`, see above). Paths and a few
-low-level options are environment variables (set them with `env = NAME,value` in `hyprland.conf`),
-and the pinned apps live in a JSON file.
+low-level options are environment variables (export them in your `~/.profile`, your autostart
+`.desktop` entry, or `env = NAME,value` in `hyprland.conf`), and the pinned apps live in a JSON file.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
+| `GLASSDOCK_BACKEND` | `auto` | Display backend: `auto`, `wayland`, or `x11`. |
 | `GLASSDOCK_OUTPUTS` | all monitors | Comma-separated monitor names to show the dock on, e.g. `eDP-1,DP-1`. |
 | `GLASSDOCK_PINNED` | `~/.config/glassdock/pinned.json` | Pinned-apps file. |
 | `GLASSDOCK_SETTINGS` | `~/.config/glassdock/settings.json` | Settings file. |
@@ -259,9 +289,9 @@ and the pinned apps live in a JSON file.
 | `GLASSDOCK_DEBUG` | unset | Log input and capture events to stderr (or `journalctl -t glassdock`). |
 | `GLASSDOCK_BIN` | next to the launcher, then `$PATH` | Binary used by `glassdock-launch`. |
 
-The full reference, including the Hyprland snippets for monitor layout, is in
-[docs/CONFIGURATION.md](docs/CONFIGURATION.md). Common problems (a white cursor over the dock, a dark
-halo, the dock missing in fullscreen) are covered in [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md).
+The full reference, including desktop-specific tips (such as Hyprland monitor layout and layer rules),
+is in [docs/CONFIGURATION.md](docs/CONFIGURATION.md). Common problems (cursor appearance, dark halos,
+missing blur or fullscreen hiding) are covered in [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md).
 
 > **Important:** do not add a hand-written Hyprland `layerrule = blur` for the `glassdock` namespace
 > (a plain `blur = on` with no `ignore_alpha` paints a dark halo around the dock). Use the
@@ -284,15 +314,12 @@ fractionally scaled):
 
 Being honest about what this is:
 
-- The glass shows a **snapshot** of what is behind the dock, captured while the dock is hidden. If a
-  video plays behind the dock while it is open, the glass will not follow it.
-- It needs `wlr-screencopy`, so it does not run on GNOME or KDE.
+- In snapshot mode (`live_glass: false`), the glass shows a snapshot of what is behind the dock, captured while the dock is hidden (via `wlr-screencopy` on wlroots or root/wallpaper capture on X11). If a video plays behind the dock while it is open, use `live_glass: true`.
+- On **GNOME Wayland**, GNOME Shell does not expose Wayland windows to external docks by default; install the included optional bridge extension (`--gnome-extension`) to track/focus/close native Wayland windows, or use an X11 session.
 - No keyboard navigation yet. Dragging reorders pinned apps only (it cannot pin an app by dropping
   it on the dock yet).
 - The recommended apps need some usage before they appear (except when GNOME's history can seed them).
-- The `+` picker depends on `rofi`.
-- It has been tested by its author on one machine (Ubuntu with Hyprland 0.53). Reports from other
-  setups are very welcome.
+- The `+` picker uses `rofi`, `fuzzel`, `wofi`, `zenity`, `kdialog`, or `dmenu` (whichever is installed).
 
 ## Roadmap
 
@@ -318,9 +345,10 @@ history.
 
 - Apple's Liquid Glass and the macOS Dock are the visual inspiration. GlassDock is an independent
   project and is not affiliated with Apple.
-- Built on the excellent Rust Wayland ecosystem: [smithay-client-toolkit](https://github.com/Smithay/client-toolkit),
-  [wayland-rs](https://github.com/Smithay/wayland-rs), [glow](https://github.com/grovesNL/glow),
-  [resvg](https://github.com/linebender/resvg) and [Hyprland](https://hyprland.org).
+- Built on the Rust Wayland & X11 ecosystem: [smithay-client-toolkit](https://github.com/Smithay/client-toolkit),
+  [wayland-rs](https://github.com/Smithay/wayland-rs), [wayland-protocols-plasma](https://github.com/Smithay/wayland-rs),
+  [x11rb](https://github.com/psychon/x11rb), [glow](https://github.com/grovesNL/glow),
+  and [resvg](https://github.com/linebender/resvg).
 
 ## License
 

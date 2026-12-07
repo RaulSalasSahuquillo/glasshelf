@@ -5,13 +5,15 @@ variables and the pinned-apps JSON.
 
 ## Environment variables
 
-Set them for the dock process. In Hyprland the simplest way is `env = NAME,value` in
-`hyprland.conf`, placed **before** the `exec-once` line that starts the dock, or exported in the
-shell that runs `glassdock-launch`.
+Set them for the dock process before `glassdock-launch` starts — for example in `~/.profile`, by
+editing the `Exec=` line in `~/.config/autostart/glassdock.desktop` (with `env VAR=val ...`), or on
+Hyprland with `env = NAME,value` placed **before** `exec-once = glassdock-launch` in
+`hyprland.conf`.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `GLASSDOCK_OUTPUTS` | all outputs | Comma-separated output names (`hyprctl monitors`) on which to show the dock. Outputs that are not listed get no dock. |
+| `GLASSDOCK_BACKEND` | `auto` | Display backend: `auto` (Wayland `wlr-layer-shell` when available, otherwise X11 / XWayland), `wayland`, or `x11`. |
+| `GLASSDOCK_OUTPUTS` | all outputs | Comma-separated output names (`hyprctl monitors`, `xrandr --listmonitors`) on which to show the dock. Outputs that are not listed get no dock. |
 | `GLASSDOCK_SETTINGS` | `$XDG_CONFIG_HOME/glassdock/settings.json` | Settings file (see below). |
 | `GLASSDOCK_USAGE` | `$XDG_STATE_HOME/glassdock/usage.json` (`~/.local/state/...`) | App usage history behind the recommended apps. |
 | `GLASSDOCK_NAMESPACE` | `glassdock` | Layer-shell namespace of the dock. Change it if a compositor rule you already have matches another name. |
@@ -20,11 +22,15 @@ shell that runs `glassdock-launch`.
 | `GLASSDOCK_LANG` | derived from `LC_ALL`, `LC_MESSAGES`, `LANG` | `en` or `es`. Only the dock's own menu text is translated; app names come from `.desktop` files. |
 | `GLASSDOCK_DEBUG` | unset | Any value turns on verbose logging of outputs, input and capture events on stderr. |
 | `GLASSDOCK_BIN` | next to `glassdock-launch`, then `$PATH` | Which binary `glassdock-launch` runs. |
-| `__EGL_VENDOR_LIBRARY_FILENAMES` | Mesa's vendor file if present | Standard glvnd variable. Set it yourself to choose another GPU; GlassDock will not override it. |
+| `__EGL_VENDOR_LIBRARY_FILENAMES` | Mesa on hybrid Intel/AMD + NVIDIA systems | Standard glvnd variable. Set it yourself to choose another GPU; GlassDock only forces Mesa automatically when both an iGPU and a discrete NVIDIA GPU are detected. |
 
-Example:
+Example (shell / autostart or `hyprland.conf`):
 
 ```ini
+# Shell / XDG autostart:
+# GLASSDOCK_OUTPUTS=eDP-1,DP-1 GLASSDOCK_LANG=en glassdock-launch
+
+# Or in hyprland.conf:
 env = GLASSDOCK_OUTPUTS,eDP-1,DP-1
 env = GLASSDOCK_LANG,en
 exec-once = glassdock-launch
@@ -52,12 +58,13 @@ and numbers are clamped to their range:
 | --- | --- | --- | --- |
 | `position` | `"bottom"` | `bottom`, `top`, `left`, `right` | Screen edge the dock sits on (centred along it; icons run vertically for `left`/`right`). Applied live; a missing or unknown value means `bottom`. |
 | `auto_hide` | `true` | | Hide the dock until the pointer touches its screen edge. `false` keeps it visible and reserves its thickness (78 px) on that edge so windows are not placed under it. |
-| `live_glass` | `true` | | The compositor blurs the backdrop every frame (needs the `glassdock-live` layer rule with `blur = on` and `ignore_alpha = 0.18`); moving content shows through the glass. `false`: refracted snapshot, captured whenever the dock appears. A smaller `decoration:blur:size` (e.g. 4 with 2 passes) keeps more detail visible. |
+| `live_glass` | `true` | | Uses live compositor blur where supported (Hyprland with the `glassdock-live` layer rule, or KDE Plasma KWin blur automatically) or standalone frosted glass on other desktops, so moving content stays clean behind the dock. `false`: refracted snapshot (`wlr-screencopy` on wlroots/Hyprland or X11 capture), captured whenever the dock appears. On Hyprland, a smaller `decoration:blur:size` (e.g. 4 with 2 passes) keeps more detail visible. |
 | `magnification` | `true` | | Icons grow under the pointer. |
 | `zoom` | `1.78` | 1.25 to 5.0 | Peak magnification. A lower value also makes the dock surface shorter. |
 | `window_preview` | `true` | | Show live window thumbnails when hovering over an open app in the dock. |
 | `recommended` | `true` | | Show the recommended apps after the divider. |
 | `recommended_count` | `3` | 1 to 5 | How many of them. |
+| `language` | omitted (auto) | `"en"`, `"es"`, or omitted | UI language for the dock and settings window (`GLASSDOCK_LANG` still takes precedence; set by the installer or `glassdock set-lang en|es|auto`). |
 
 The running dock notices a changed file within two seconds; `glassdockctl reload` applies it at
 once (the settings window does that for you).
@@ -96,11 +103,11 @@ history again instead of starting empty.
 - You normally never edit the file by hand: drag icons to reorder them, and use the right-click menu
   (pin, unpin) and the `+` button.
 
-## Monitor layout
+## Hyprland: monitor layout
 
-With `monitor = ,preferred,auto,1` Hyprland places external monitors in the order it detects them,
+With `monitor = ,preferred,auto,1`, Hyprland places external monitors in the order it detects them,
 which can change from one session to the next, so the pointer may suddenly cross to a different
-screen. Pin the positions:
+screen. Pin the positions in `hyprland.conf`:
 
 ```ini
 monitor = eDP-1,    preferred, 0x0,    1.6
@@ -111,22 +118,23 @@ monitor = DP-1,     preferred, 3520x0, 1
 The x offsets are in *logical* pixels: the width of a 2560 px panel at scale 1.6 is 1600. Monitor
 names come from `hyprctl monitors`.
 
-## Minimize
+## Hyprland: minimize
 
-Hyprland has no minimize. The dock's menu moves the window to the special workspace `minimized`.
-To do the same from the keyboard:
+Standard Wayland and EWMH desktops (KDE Plasma, GNOME, Cinnamon, MATE, XFCE, Sway, etc.) use native
+window minimization. Hyprland has no built-in minimize, so the dock's menu moves windows to the
+special workspace `minimized`. To do the same from the keyboard in `hyprland.conf`:
 
 ```ini
 bind = SUPER,       H, movetoworkspacesilent, special:minimized
 bind = SUPER SHIFT, H, togglespecialworkspace, minimized
 ```
 
-## Layer rules
+## Hyprland: layer rules
 
-Do **not** apply a `layerrule = blur` to the `glassdock` namespace. Compositor blur is applied under
-the whole layer surface, including its transparent shadow margin, and shows up as a dark halo around
-the dock. The dock does its own refraction. If you copied a blur rule for another dock, scope it to
-that dock's namespace.
+Do **not** apply a hand-written `layerrule = blur` to the `glassdock` namespace. Compositor blur is
+applied under the whole layer surface, including its transparent shadow margin, and shows up as a
+dark halo around the dock. Use the *Compositor blur behind the dock* switch in Settings instead (or
+`blur = on` with `ignore_alpha = 0.2`), which manages `~/.config/hypr/dock-effects.conf` safely.
 
 ## Appearance constants
 

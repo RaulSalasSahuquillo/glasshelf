@@ -1,0 +1,8 @@
+{
+  "uuid": "glassdock-bridge@glassdock.local",
+  "name": "GlassDock Window Bridge",
+  "description": "Exposes live window state and focus/minimize/close actions to GlassDock on GNOME Shell Wayland.",
+  "version": 1,
+  "shell-version": ["45", "46", "47", "48", "49"],
+  "url": "https://github.com/RaulSalasSahuquillo/glassdock"
+}

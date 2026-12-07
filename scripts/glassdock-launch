@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
-# glassdock-launch - start GlassDock inside a Hyprland session and keep it alive.
+# glassdock-launch - start GlassDock inside a Wayland or X11 session and keep it alive.
 #
-#   exec-once = glassdock-launch            # in ~/.config/hypr/hyprland.conf
+#   exec-once = glassdock-launch            # Hyprland / Sway
+#   ~/.config/autostart/glassdock.desktop   # GNOME, KDE Plasma, Cinnamon, MATE, XFCE...
 #
 # * Runs a single instance (flock).
 # * Restarts the dock if it crashes (non-zero exit or killed by a signal), with a back-off
 #   when it dies right after starting so a broken setup cannot spin the CPU.
 # * Stops for good when the dock exits cleanly (exit code 0: `glassdockctl quit`, or the
-#   compositor went away).
+#   compositor / display server went away).
 #
 # Environment (all optional):
 #   GLASSDOCK_BIN       path to the glassdock binary (default: next to this script, then $PATH)
+#   GLASSDOCK_BACKEND   display backend: auto (default), wayland, or x11
 #   GLASSDOCK_OUTPUTS   comma-separated monitor names to show the dock on (default: all)
 #   GLASSDOCK_PINNED    path of the pinned-apps JSON (default: ~/.config/glassdock/pinned.json)
 #   GLASSDOCK_LANG      "en" or "es" (default: from your locale)
@@ -20,8 +22,8 @@ set -u
 
 die() { echo "glassdock-launch: $*" >&2; exit 1; }
 
-if [ -z "${WAYLAND_DISPLAY:-}" ]; then
-    die "WAYLAND_DISPLAY is not set; start it from inside your Hyprland session"
+if [ -z "${WAYLAND_DISPLAY:-}" ] && [ -z "${DISPLAY:-}" ]; then
+    die "neither WAYLAND_DISPLAY nor DISPLAY is set; start it from inside your graphical session"
 fi
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

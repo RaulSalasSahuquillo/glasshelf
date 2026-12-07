@@ -5,7 +5,7 @@
 ## How was it tested?
 
 - [ ] `cargo test` passes
-- [ ] Tried it in a real Hyprland session (say which monitors / scale factors)
+- [ ] Tried it in a real Wayland or X11 session (say which desktop/compositor, monitors / scale factors)
 - [ ] For shader changes: attached before/after screenshots over a dark and a bright backdrop
 
 ## Checklist

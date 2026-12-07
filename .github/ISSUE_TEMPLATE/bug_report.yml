@@ -23,17 +23,17 @@ body:
     validations:
       required: true
   - type: input
-    id: hyprland
+    id: environment
     attributes:
-      label: Hyprland version
-      description: Output of `hyprctl version | head -1`
+      label: Desktop environment / compositor & session
+      description: e.g. KDE Plasma 6 (Wayland), GNOME 47 (Wayland), Hyprland 0.53, Cinnamon (X11), MATE (X11), XFCE, Sway...
     validations:
       required: true
   - type: textarea
     id: hardware
     attributes:
       label: GPU and monitors
-      description: GPU(s), driver, and the output of `hyprctl monitors` (scale factors matter)
+      description: GPU(s), driver, and monitor layout (`hyprctl monitors` or `xrandr --listmonitors`; scale factors matter)
   - type: textarea
     id: state
     attributes:

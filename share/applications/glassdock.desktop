@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=GlassDock
+Comment=A liquid-glass dock for Linux
+Comment[es]=Un dock de cristal líquido para Linux
+Exec=@LAUNCH@
+Icon=glassdock
+Terminal=false
+NoDisplay=true
+Categories=Utility;
+StartupNotify=false
+X-KDE-Wayland-Interfaces=org_kde_plasma_window_management

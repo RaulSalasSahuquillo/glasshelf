@@ -17,11 +17,10 @@
 //   u_backdrop     RGBA8 snapshot of the area behind the surface, mipmapped, origin top-left
 //   u_pointer      (x, y) in device px and a 0..1 strength of the hover light
 //   u_lum          mean luminance (0..1) of the backdrop behind the panel
-//   u_live         1.0 = live mode: the compositor blurs whatever is behind the surface every frame
-//                  (Hyprland layerrule blur), so the body is a translucent veil plus the lighting
-//                  instead of a refracted snapshot, and moving content stays visible. Keep the body
-//                  alpha above the layer rule's ignore_alpha and the shadow below it.
-//   u_accent_a/b   outline colours (system accent: Hyprland's active border gradient, 45deg)
+//   u_live         0.0 = refracted backdrop snapshot;
+//                  1.0 = compositor-blurred live veil (Hyprland / KDE blur);
+//                  2.0 = standalone frosted glass (no compositor blur and no snapshot).
+//   u_accent_a/b   outline colours (system accent: desktop active border / accent, 45deg)
 //   u_accent_amt   0 = the usual white edge light, 1 = the edge ring takes the accent colours
 precision highp float;
 precision highp sampler2D;
@@ -54,6 +53,8 @@ const vec2  LIGHT     = vec2(-0.60, -0.80);  // key light direction (towards lig
 const float LIVE_VEIL_DARK   = 0.22;
 const float LIVE_VEIL_BRIGHT = 0.28;
 const float LIVE_SHADOW_MAX  = 0.14;
+const float FROST_VEIL_DARK  = 0.56;
+const float FROST_VEIL_BRIGHT = 0.64;
 
 float sat1(float x) { return clamp(x, 0.0, 1.0); }
 float sq(float x) { return x * x; }
@@ -100,7 +101,7 @@ void main() {
         float sh = pow(1.0 - sat1(dsh / Rs), 2.4) * mix(0.34, 0.15, bright);
         float hair = (1.0 - smoothstep(0.0, 1.3 * S, d)) * mix(0.16, 0.30, bright);
         a_out = 1.0 - (1.0 - sh) * (1.0 - hair);
-        if (u_live > 0.5) {
+        if (u_live > 0.5 && u_live < 1.5) {
             a_out = min(a_out, LIVE_SHADOW_MAX);
         }
     }
@@ -221,9 +222,12 @@ void main() {
     float n = fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))) - 0.5;
 
     if (u_live > 0.5) {
-        // ---- live glass: a veil over the compositor's real-time blur, plus the same light ----
+        bool standalone = u_live >= 1.5;
+        // ---- live glass (1.0) or standalone frosted glass (2.0) ----
         vec3 veil = mix(vec3(0.15, 0.15, 0.20), vec3(0.97, 0.98, 1.0), bright);
-        float A = mix(LIVE_VEIL_DARK, LIVE_VEIL_BRIGHT, bright);
+        float A = standalone
+            ? mix(FROST_VEIL_DARK, FROST_VEIL_BRIGHT, bright)
+            : mix(LIVE_VEIL_DARK, LIVE_VEIL_BRIGHT, bright);
         vec3 pm = veil * A;                                        // premultiplied veil
         // thickness: inner shadow under the rim highlight and darker ends, as in snapshot mode
         float shade = (0.09 + 0.10 * bright) * isd * (0.55 + 0.45 * key)
