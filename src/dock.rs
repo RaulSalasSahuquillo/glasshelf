@@ -385,7 +385,8 @@ impl Layout {
         if !self.is_taskbar() {
             w = w.max(2);
         }
-        let mut h = (z * icon + self.pad_top() + self.pad_bottom() + self.bottom_gap() + LABEL_SPACE + 24.0).ceil() as i32;
+        let mut h =
+            (z * icon + self.pad_top() + self.pad_bottom() + self.bottom_gap() + LABEL_SPACE + 24.0).ceil() as i32;
         h += h % 2;
         let changed = (w as f32 - self.w).abs() > 0.5 || (h as f32 - self.h).abs() > 0.5;
         self.w = w as f32;
@@ -402,9 +403,7 @@ impl Layout {
                 0.0
             };
             let max_right = (self.w - pad_x - right_reserve).max(pad_x);
-            (self.w / 2.0 - slots_w / 2.0)
-                .min(max_right - slots_w)
-                .max(pad_x)
+            (self.w / 2.0 - slots_w / 2.0).min(max_right - slots_w).max(pad_x)
         } else {
             panel_left + pad_x
         }

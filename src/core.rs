@@ -1413,7 +1413,8 @@ impl DockCore {
         }
 
         let preview_covering = self.views[vi].preview.alpha > 0.08;
-        let status_tooltip = self.render_status_tray(vi, &pg, surf, scale, bright, vertical, along, cross, !preview_covering);
+        let status_tooltip =
+            self.render_status_tray(vi, &pg, surf, scale, bright, vertical, along, cross, !preview_covering);
 
         // name pill of the icon under the pointer (hidden while a window preview is showing)
         if !status_tooltip && label_alpha > 0.02 && !preview_covering {
@@ -1545,7 +1546,12 @@ impl DockCore {
             // Leading divider before the status tray.
             let first = items[0].rect;
             let sep_pad_y = if is_taskbar { 9.0 } else { 14.0 };
-            let div_x = first[0] - (if is_taskbar { 8.0 } else { self.views[vi].layout.gap() + self.views[vi].layout.sep_w() * 0.5 });
+            let div_x = first[0]
+                - (if is_taskbar {
+                    8.0
+                } else {
+                    self.views[vi].layout.gap() + self.views[vi].layout.sep_w() * 0.5
+                });
             let a = sep_col[3];
             g.shape(
                 surf,
@@ -1612,7 +1618,12 @@ impl DockCore {
                                     [fg[0] * fg[3], fg[1] * fg[3], fg[2] * fg[3], fg[3]]
                                 }
                             } else {
-                                [fg_dim[0] * fg_dim[3], fg_dim[1] * fg_dim[3], fg_dim[2] * fg_dim[3], fg_dim[3]]
+                                [
+                                    fg_dim[0] * fg_dim[3],
+                                    fg_dim[1] * fg_dim[3],
+                                    fg_dim[2] * fg_dim[3],
+                                    fg_dim[3],
+                                ]
                             };
                             g.shape(
                                 surf,
@@ -2097,9 +2108,10 @@ impl DockCore {
             let panel_edge = v.layout.bottom_gap() + v.layout.panel_h();
             v.layout.drag.is_none()
                 && v.preview.is_visible()
-                && v.preview.popup.as_ref().is_some_and(|p| {
-                    p.captures_pointer(v.layout.pos, v.layout.screen_size(), panel_edge, pos.0, pos.1)
-                })
+                && v.preview
+                    .popup
+                    .as_ref()
+                    .is_some_and(|p| p.captures_pointer(v.layout.pos, v.layout.screen_size(), panel_edge, pos.0, pos.1))
         };
         if in_preview {
             let (hit, changed) = {

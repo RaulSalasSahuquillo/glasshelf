@@ -154,13 +154,11 @@ pub fn read_battery_from(power_supply_dir: &Path) -> Option<BatteryInfo> {
             continue;
         }
 
-        let pct = read_u64(&p.join("capacity"))
-            .map(|c| c.min(100))
-            .or_else(|| {
-                let now = read_u64(&p.join("energy_now")).or_else(|| read_u64(&p.join("charge_now")))?;
-                let full = read_u64(&p.join("energy_full")).or_else(|| read_u64(&p.join("charge_full")))?;
-                (full > 0).then(|| ((now.saturating_mul(100)) / full).min(100))
-            });
+        let pct = read_u64(&p.join("capacity")).map(|c| c.min(100)).or_else(|| {
+            let now = read_u64(&p.join("energy_now")).or_else(|| read_u64(&p.join("charge_now")))?;
+            let full = read_u64(&p.join("energy_full")).or_else(|| read_u64(&p.join("charge_full")))?;
+            (full > 0).then(|| ((now.saturating_mul(100)) / full).min(100))
+        });
         let Some(pct) = pct else {
             continue;
         };
@@ -199,12 +197,8 @@ pub fn parse_proc_net_wireless(text: &str) -> Vec<(String, u8)> {
         }
         let mut cols = rest.split_whitespace();
         let _status = cols.next();
-        let link = cols
-            .next()
-            .and_then(|s| s.trim_end_matches('.').parse::<f32>().ok());
-        let level = cols
-            .next()
-            .and_then(|s| s.trim_end_matches('.').parse::<f32>().ok());
+        let link = cols.next().and_then(|s| s.trim_end_matches('.').parse::<f32>().ok());
+        let level = cols.next().and_then(|s| s.trim_end_matches('.').parse::<f32>().ok());
         let pct = match (link, level) {
             (Some(l), _) if l > 0.0 => ((l * 100.0) / 70.0).round().clamp(0.0, 100.0) as u8,
             (_, Some(dbm)) if dbm < 0.0 => (((dbm + 95.0) / 55.0) * 100.0).round().clamp(0.0, 100.0) as u8,

@@ -534,12 +534,7 @@ fn style_selector(row: &Rect) -> (Rect, [Rect; 2]) {
     let track = Rect::new(row.right() - PAD - w, row.cy() - h * 0.5, w, h);
     let segs = [
         Rect::new(track.x + SEG_PAD, track.y + SEG_PAD, STYLE_SEG_W, SEG_H),
-        Rect::new(
-            track.x + SEG_PAD + STYLE_SEG_W,
-            track.y + SEG_PAD,
-            STYLE_SEG_W,
-            SEG_H,
-        ),
+        Rect::new(track.x + SEG_PAD + STYLE_SEG_W, track.y + SEG_PAD, STYLE_SEG_W, SEG_H),
     ];
     (track, segs)
 }
@@ -1816,7 +1811,15 @@ impl Renderer {
                     opr.cy() + 4.6,
                     with_alpha(rgb(TEXT), 0.80),
                 );
-                self.draw_slider(cv, &op_track, frac_from_opacity(s.bg_opacity), Ctl::BgOpacity, an, 1.0, 1.0);
+                self.draw_slider(
+                    cv,
+                    &op_track,
+                    frac_from_opacity(s.bg_opacity),
+                    Ctl::BgOpacity,
+                    an,
+                    1.0,
+                    1.0,
+                );
 
                 // Toggles.
                 self.draw_toggle(cv, &l.app_rows[ROW_HIDE], an.on[2], Ctl::AutoHide, an, 1.0);
@@ -3244,33 +3247,63 @@ mod tests {
         // Appearance tab controls.
         let zr = &l.app_rows[ROW_ZOOM];
         let track = slider_track(zr);
-        assert_eq!(hit_test(&l, Tab::Appearance, &en, track.cx(), track.cy()), Some(Ctl::Zoom));
+        assert_eq!(
+            hit_test(&l, Tab::Appearance, &en, track.cx(), track.cy()),
+            Some(Ctl::Zoom)
+        );
         let op_track = slider_track(&l.app_rows[ROW_OPACITY]);
         assert_eq!(
             hit_test(&l, Tab::Appearance, &en, op_track.cx(), op_track.cy()),
             Some(Ctl::BgOpacity)
         );
         assert_eq!(
-            hit_test(&l, Tab::Appearance, &en, l.app_rows[ROW_MAG].x + 30.0, l.app_rows[ROW_MAG].cy()),
+            hit_test(
+                &l,
+                Tab::Appearance,
+                &en,
+                l.app_rows[ROW_MAG].x + 30.0,
+                l.app_rows[ROW_MAG].cy()
+            ),
             Some(Ctl::Magnification)
         );
         let orow = l.app_rows[ROW_OUTLINE];
-        assert_eq!(hit_test(&l, Tab::Appearance, &en, orow.x + 30.0, orow.cy()), Some(Ctl::OutlineSystem));
+        assert_eq!(
+            hit_test(&l, Tab::Appearance, &en, orow.x + 30.0, orow.cy()),
+            Some(Ctl::OutlineSystem)
+        );
         let t = toggle_track(&orow);
-        assert_eq!(hit_test(&l, Tab::Appearance, &en, t.cx(), t.cy()), Some(Ctl::OutlineSystem));
-        assert_eq!(hit_test(&l, Tab::Appearance, &en, orow.x + 30.0, orow.y - 1.0), Some(Ctl::LiveGlass));
+        assert_eq!(
+            hit_test(&l, Tab::Appearance, &en, t.cx(), t.cy()),
+            Some(Ctl::OutlineSystem)
+        );
+        assert_eq!(
+            hit_test(&l, Tab::Appearance, &en, orow.x + 30.0, orow.y - 1.0),
+            Some(Ctl::LiveGlass)
+        );
         assert_eq!(
             hit_test(&l, Tab::Appearance, &en, orow.x + 30.0, orow.bottom() + 1.0),
             Some(Ctl::Magnification)
         );
         let prow = l.app_rows[ROW_PREVIEW];
-        assert_eq!(hit_test(&l, Tab::Appearance, &en, prow.x + 30.0, prow.cy()), Some(Ctl::WindowPreview));
+        assert_eq!(
+            hit_test(&l, Tab::Appearance, &en, prow.x + 30.0, prow.cy()),
+            Some(Ctl::WindowPreview)
+        );
         let pt = toggle_track(&prow);
-        assert_eq!(hit_test(&l, Tab::Appearance, &en, pt.cx(), pt.cy()), Some(Ctl::WindowPreview));
+        assert_eq!(
+            hit_test(&l, Tab::Appearance, &en, pt.cx(), pt.cy()),
+            Some(Ctl::WindowPreview)
+        );
         let grow = l.app_rows[ROW_HOVER_GLOW];
-        assert_eq!(hit_test(&l, Tab::Appearance, &en, grow.x + 30.0, grow.cy()), Some(Ctl::HoverGlow));
+        assert_eq!(
+            hit_test(&l, Tab::Appearance, &en, grow.x + 30.0, grow.cy()),
+            Some(Ctl::HoverGlow)
+        );
         let gt = toggle_track(&grow);
-        assert_eq!(hit_test(&l, Tab::Appearance, &en, gt.cx(), gt.cy()), Some(Ctl::HoverGlow));
+        assert_eq!(
+            hit_test(&l, Tab::Appearance, &en, gt.cx(), gt.cy()),
+            Some(Ctl::HoverGlow)
+        );
 
         // Widgets tab controls.
         for (row, ctl) in [
@@ -3288,9 +3321,19 @@ mod tests {
         assert!(activate(&mut s2, Ctl::BlurDock) && s2.blur_dock && !s2.blur_overview);
         assert!(activate(&mut s2, Ctl::BlurOverview) && s2.blur_overview);
         assert!(activate(&mut s2, Ctl::BlurDock) && !s2.blur_dock && s2.blur_overview);
-        assert!(l.wid_rows[WROW_BLUR_OV].bottom() <= WIN_H, "the widgets tab fits in the window");
-        assert_eq!(hit_test(&l, Tab::Appearance, &en, l.close.cx(), l.close.cy()), Some(Ctl::Close));
-        assert_eq!(hit_test(&l, Tab::Appearance, &en, 280.0, 20.0), None, "the title area is not a control");
+        assert!(
+            l.wid_rows[WROW_BLUR_OV].bottom() <= WIN_H,
+            "the widgets tab fits in the window"
+        );
+        assert_eq!(
+            hit_test(&l, Tab::Appearance, &en, l.close.cx(), l.close.cy()),
+            Some(Ctl::Close)
+        );
+        assert_eq!(
+            hit_test(&l, Tab::Appearance, &en, 280.0, 20.0),
+            None,
+            "the title area is not a control"
+        );
         let (m, _, p) = stepper(&l.wid_rows[WROW_COUNT]);
         assert_eq!(hit_test(&l, Tab::Widgets, &en, m.cx(), m.cy()), Some(Ctl::Minus));
         assert_eq!(hit_test(&l, Tab::Widgets, &en, p.cx(), p.cy()), Some(Ctl::Plus));
