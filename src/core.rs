@@ -6,16 +6,15 @@
 //! command handling. Platform backends own the native surfaces, EGL windows, event loop,
 //! and window-manager IPC/protocols, and execute the [`CoreActions`] returned here.
 use crate::accent;
-use crate::config::{self, Position};
+use crate::config::{self, DockStyle, Position};
 use crate::desktop::{self, DesktopEnv};
-use crate::dock::{
-    map_rect, map_vec, Kind, Layout, Slot, ADD_BASE, BOTTOM_GAP, DRAG_THRESHOLD, HIDE_DELAY, ICON, PAD_BOTTOM, PANEL_H,
-};
+use crate::dock::{map_rect, map_vec, Kind, Layout, Slot, DRAG_THRESHOLD, HIDE_DELAY};
 use crate::gfx;
-use crate::i18n::{tr, Msg};
+use crate::i18n::{self, tr, Msg};
 use crate::model;
 use crate::preview;
 use crate::raster;
+use crate::sysinfo;
 use crate::usage;
 use crate::wm::{CursorShape, WmAction, WmSnapshot};
 use anyhow::anyhow;
@@ -85,11 +84,25 @@ pub fn output_filter_from_env() -> Option<Vec<String>> {
 /// Icon texture side for a peak zoom: the magnified icon on a HiDPI monitor (up to 2x) must not
 /// be upscaled from a smaller texture. 256 px covers up to ~2.9x; beyond that 512 px.
 pub fn icon_px_for(zoom: f32) -> u32 {
-    if ICON * zoom.max(1.0) * 2.0 <= 256.0 {
+    if crate::dock::ICON * zoom.max(1.0) * 2.0 <= 256.0 {
         256
     } else {
         512
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StatusKind {
+    Wifi,
+    Battery,
+    Clock,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct StatusItem {
+    kind: StatusKind,
+    /// Abstract-space `[along, cross, along_len, cross_len]`.
+    rect: [f32; 4],
 }
 
 #[derive(Clone, Debug)]
@@ -213,6 +226,7 @@ pub struct CoreActions {
     pub exclusive_zone_changed: bool,
     pub sync_effects: bool,
     pub refresh_requested: bool,
+    pub open_app_menu: bool,
     pub spawn_add_picker: Option<PickerRequest>,
     pub menu_close_timer: Option<(usize, Duration)>,
     pub need_accent_read: bool,
@@ -270,6 +284,7 @@ pub struct DockCore {
     pub total_draws: u64,
     pub accent: accent::Tween,
     pub accent_grad: Option<accent::Gradient>,
+    pub sys_status: sysinfo::SysStatus,
 }
 
 impl DockCore {
@@ -317,7 +332,73 @@ impl DockCore {
             total_draws: 0,
             accent: accent::Tween::new(Instant::now()),
             accent_grad: None,
+            sys_status: sysinfo::SysStatus::sample(i18n::lang()),
         }
+    }
+
+    pub fn refresh_sys_status(&mut self) -> bool {
+        if !self.settings.any_status_widget() {
+            return false;
+        }
+        let next = sysinfo::SysStatus::sample(i18n::lang());
+        if next != self.sys_status {
+            self.sys_status = next;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn status_tray_len(&self, vertical: bool) -> f32 {
+        let mut total = 0.0f32;
+        let mut count = 0usize;
+        let gap = 8.0f32;
+        if self.settings.show_wifi {
+            total += if vertical { 30.0 } else { 22.0 };
+            count += 1;
+        }
+        if self.settings.show_battery {
+            total += if vertical { 36.0 } else { 54.0 };
+            count += 1;
+        }
+        if self.settings.show_clock {
+            total += if vertical { 38.0 } else { 52.0 };
+            count += 1;
+        }
+        if count > 1 {
+            total += gap * (count - 1) as f32;
+        }
+        total
+    }
+
+    fn status_widgets_layout(&self, pg: &crate::dock::PanelGeom, layout: &Layout) -> Vec<StatusItem> {
+        let reserve = layout.status_reserve;
+        if reserve <= 0.0 || !self.settings.any_status_widget() {
+            return Vec::new();
+        }
+        let vertical = layout.pos.is_vertical();
+        let pad_x = layout.pad_x();
+        let mut x = pg.left + pg.width - pad_x - reserve;
+        let gap = 8.0f32;
+        let h = pg.height;
+        let mut out = Vec::new();
+        let mut push = |kind: StatusKind, w: f32| {
+            out.push(StatusItem {
+                kind,
+                rect: [x, pg.top, w, h],
+            });
+            x += w + gap;
+        };
+        if self.settings.show_wifi {
+            push(StatusKind::Wifi, if vertical { 30.0 } else { 22.0 });
+        }
+        if self.settings.show_battery {
+            push(StatusKind::Battery, if vertical { 36.0 } else { 54.0 });
+        }
+        if self.settings.show_clock {
+            push(StatusKind::Clock, if vertical { 38.0 } else { 52.0 });
+        }
+        out
     }
 
     pub fn accepts_output(&self, name: &str) -> bool {
@@ -380,6 +461,14 @@ impl DockCore {
 
     pub fn rebuild_slots_for(&self, layout: &mut Layout) {
         let old: HashMap<String, f32> = layout.slots.iter().map(|s| (s.key.clone(), s.s)).collect();
+        layout.style = self.settings.dock_style;
+        layout.pos = self.settings.position;
+        layout.status_reserve = self.status_tray_len(self.settings.position.is_vertical());
+        let icon = layout.icon_size();
+        let sep_w = layout.sep_w();
+        let add_base = layout.add_base();
+        let app_menu_base = layout.app_menu_base();
+
         let pinned: Vec<usize> = (0..self.entries.len()).filter(|&i| self.entries[i].pinned).collect();
         let extra: Vec<usize> = (0..self.entries.len())
             .filter(|&i| !self.entries[i].pinned && !self.entries[i].recommended)
@@ -398,40 +487,48 @@ impl DockCore {
             w: base,
             draggable: false,
         };
+        if self.settings.show_app_menu {
+            slots.push(mk(Kind::AppMenu, 0, "appmenu".into(), app_menu_base));
+            if !pinned.is_empty() || !extra.is_empty() || !recommended.is_empty() {
+                slots.push(mk(Kind::Sep, 0, "sep0".into(), sep_w));
+            }
+        }
         for &i in &pinned {
-            let mut sl = mk(Kind::App, i, self.entries[i].key.clone(), ICON);
+            let mut sl = mk(Kind::App, i, self.entries[i].key.clone(), icon);
             sl.draggable = true;
             slots.push(sl);
         }
         if !pinned.is_empty() && !extra.is_empty() {
-            slots.push(mk(Kind::Sep, 0, "sep1".into(), crate::dock::SEP_W));
+            slots.push(mk(Kind::Sep, 0, "sep1".into(), sep_w));
         }
         for &i in &extra {
-            slots.push(mk(Kind::App, i, self.entries[i].key.clone(), ICON));
+            slots.push(mk(Kind::App, i, self.entries[i].key.clone(), icon));
         }
         if !recommended.is_empty() {
             if !pinned.is_empty() || !extra.is_empty() {
-                slots.push(mk(Kind::Sep, 0, "sepR".into(), crate::dock::SEP_W));
+                slots.push(mk(Kind::Sep, 0, "sepR".into(), sep_w));
             }
             for &i in &recommended {
-                slots.push(mk(Kind::App, i, self.entries[i].key.clone(), ICON));
+                slots.push(mk(Kind::App, i, self.entries[i].key.clone(), icon));
             }
         }
-        slots.push(mk(Kind::Sep, 0, "sep2".into(), crate::dock::SEP_W));
-        slots.push(mk(Kind::Add, 0, "add".into(), ADD_BASE));
+        slots.push(mk(Kind::Sep, 0, "sep2".into(), sep_w));
+        slots.push(mk(Kind::Add, 0, "add".into(), add_base));
         layout.slots = slots;
-        layout.pos = self.settings.position;
         layout.zoom = self.settings.zoom;
         layout.magnify = self.settings.magnification;
         layout.window_preview = self.settings.window_preview;
         layout.auto_hide = self.settings.auto_hide;
+        layout.hover_glow = self.settings.hover_glow;
     }
 
     pub fn exclusive_zone(&self) -> i32 {
         if self.settings.auto_hide {
             -1
+        } else if self.settings.dock_style == DockStyle::Taskbar {
+            (crate::dock::TASKBAR_PANEL_H + crate::dock::TASKBAR_BOTTOM_GAP).ceil() as i32
         } else {
-            (PANEL_H + BOTTOM_GAP).ceil() as i32
+            (crate::dock::PANEL_H + crate::dock::BOTTOM_GAP).ceil() as i32
         }
     }
 
@@ -542,10 +639,18 @@ impl DockCore {
             dbg_log(&format!("settings changed: {new:?}"));
             let hide_changed = new.auto_hide != self.settings.auto_hide;
             let pos_changed = new.position != self.settings.position;
+            let style_changed = new.dock_style != self.settings.dock_style;
+            let status_changed = new.show_app_menu != self.settings.show_app_menu
+                || new.show_clock != self.settings.show_clock
+                || new.show_battery != self.settings.show_battery
+                || new.show_wifi != self.settings.show_wifi;
             self.settings = new;
-            if pos_changed {
+            if pos_changed || style_changed {
                 self.apply_position();
                 actions.reposition_all = true;
+            }
+            if status_changed || self.settings.any_status_widget() {
+                self.sys_status = sysinfo::SysStatus::sample(i18n::lang());
             }
             if !self.settings.window_preview {
                 for v in &mut self.views {
@@ -560,7 +665,7 @@ impl DockCore {
                 self.icon_px = px;
                 self.icons_stale = true;
             }
-            if hide_changed && !pos_changed {
+            if hide_changed && !pos_changed && !style_changed {
                 actions.exclusive_zone_changed = true;
             }
         }
@@ -570,10 +675,14 @@ impl DockCore {
 
     pub fn apply_position(&mut self) {
         let pos = self.settings.position;
+        let style = self.settings.dock_style;
+        let reserve = self.status_tray_len(pos.is_vertical());
         self.press = None;
         for v in &mut self.views {
             v.layout.cancel_drag();
             v.layout.pos = pos;
+            v.layout.style = style;
+            v.layout.status_reserve = reserve;
             v.layout.max_w = along_len(pos, v.out_size);
             v.layout.resize_for_slots();
             v.layout.pointer = None;
@@ -744,15 +853,17 @@ impl DockCore {
                 }
             })
             .collect();
-        let (pos, surf, anchor_along, far_edge) = {
+        let (pos, surf, anchor_along, far_edge, panel_edge) = {
             let v = &self.views[vi];
             let s = &v.layout.slots[si];
-            let reach = ICON * v.layout.eff_zoom();
+            let reach = v.layout.icon_size() * v.layout.eff_zoom();
+            let bg = v.layout.bottom_gap();
             (
                 v.layout.pos,
                 v.layout.screen_size(),
                 s.x + s.w * 0.5,
-                BOTTOM_GAP + PAD_BOTTOM + reach,
+                bg + v.layout.pad_bottom() + reach,
+                bg + v.layout.panel_h(),
             )
         };
         let old_hover = self.views[vi]
@@ -761,7 +872,7 @@ impl DockCore {
             .as_ref()
             .filter(|p| p.key == key && p.cards.len() == wins.len())
             .and_then(|p| p.hover);
-        let mut popup = preview::Popup::layout(key, &wins, pos, surf, anchor_along, far_edge, BOTTOM_GAP + PANEL_H);
+        let mut popup = preview::Popup::layout(key, &wins, pos, surf, anchor_along, far_edge, panel_edge);
         if let Some(p) = popup.as_mut() {
             p.hover = old_hover;
         }
@@ -1047,19 +1158,26 @@ impl DockCore {
         }
         let pg = self.views[vi].layout.panel_geom();
         let rest_top = self.views[vi].layout.rest_top();
+        let panel_h = self.views[vi].layout.panel_h();
+        let pad_bottom = self.views[vi].layout.pad_bottom();
+        let icon_base = self.views[vi].layout.icon_size();
+        let add_base = self.views[vi].layout.add_base();
+        let app_menu_base = self.views[vi].layout.app_menu_base();
+        let panel_radius = self.views[vi].layout.panel_radius() * scale;
+        let is_taskbar = self.views[vi].layout.is_taskbar();
         let bright = self.views[vi].lum > 0.62;
         let lum = self.views[vi].lum;
         let hover = self.views[vi].layout.hover;
         let pointer = self.views[vi].layout.pointer;
         let panel_px = [pg.left * scale, pg.top * scale, pg.width * scale, pg.height * scale];
-        let margin = 48.0 * scale;
+        let margin = if is_taskbar { 0.0 } else { 48.0 * scale };
         let qx = (panel_px[0] - margin).max(0.0);
         let qy = (panel_px[1] - margin).max(0.0);
         let quad = [
             qx,
             qy,
             (panel_px[2] + 2.0 * margin).min(along - qx),
-            (panel_px[3] + 2.0 * margin + 20.0 * scale).min(cross - qy),
+            (panel_px[3] + 2.0 * margin + if is_taskbar { 0.0 } else { 20.0 * scale }).min(cross - qy),
         ];
         let t = now.duration_since(self.start).as_secs_f32();
         let accent_now = self.accent.current(now);
@@ -1067,11 +1185,11 @@ impl DockCore {
             let g = self.gfx.as_ref().unwrap();
             let v = &self.views[vi];
             let ptr = match pointer {
-                Some((px, py)) => {
+                Some((px, py)) if self.settings.hover_glow => {
                     let (x, y) = crate::dock::map_pt(pos, (px * scale, py * scale), cross);
                     (x, y, hover)
                 }
-                None => (-1000.0, -1000.0, 0.0),
+                _ => (-1000.0, -1000.0, 0.0),
             };
             // 0.0 = refracted snapshot, 1.0 = compositor blur veil, 2.0 = standalone frosted glass.
             let (bd_tex, glass_mode) = match (v.backdrop.as_ref(), self.settings.live_glass, has_compositor_blur) {
@@ -1081,10 +1199,16 @@ impl DockCore {
                 (None, _, true) => (&g.blank_tex, 1.0),
                 (None, _, false) => (&g.blank_tex, 2.0),
             };
+            let border = if is_taskbar && !self.settings.taskbar_outline {
+                0.0
+            } else {
+                1.0
+            };
             g.glass(
                 surf,
                 bd_tex,
                 m(panel_px),
+                panel_radius,
                 m(quad),
                 scale,
                 map_vec(pos, (0.0, (rest_top - pg.top) * scale)),
@@ -1092,13 +1216,15 @@ impl DockCore {
                 lum,
                 t,
                 glass_mode,
+                self.settings.bg_opacity,
+                border,
                 &accent_now,
             );
         }
 
         // icons and decorations
-        let icon_bottom = (pg.top + PANEL_H - PAD_BOTTOM) * scale;
-        let panel_bottom = (pg.top + PANEL_H) * scale;
+        let icon_bottom = (pg.top + panel_h - pad_bottom) * scale;
+        let panel_bottom = (pg.top + panel_h) * scale;
         let slots = self.views[vi].layout.slots.clone();
         let label_slot = self.views[vi].layout.label_slot;
         let label_alpha = self.views[vi].layout.label_alpha;
@@ -1107,6 +1233,7 @@ impl DockCore {
             let g = self.gfx.as_ref().unwrap();
             let v = &self.views[vi];
             let drag = v.layout.drag.clone();
+            let sep_pad_y = if is_taskbar { 9.0 } else { 14.0 };
             for (si, s) in slots.iter().enumerate() {
                 match s.kind {
                     Kind::Sep => {
@@ -1120,9 +1247,9 @@ impl DockCore {
                             surf,
                             m([
                                 (s.x + s.w / 2.0) * scale - 0.5 * scale,
-                                (pg.top + 14.0) * scale,
+                                (pg.top + sep_pad_y) * scale,
                                 1.0 * scale,
-                                (PANEL_H - 28.0) * scale,
+                                (panel_h - 2.0 * sep_pad_y) * scale,
                             ]),
                             0.0,
                             [c[0] * a, c[1] * a, c[2] * a, a],
@@ -1130,10 +1257,51 @@ impl DockCore {
                             0.0,
                         );
                     }
+                    Kind::AppMenu => {
+                        let size = s.w * scale;
+                        let x = s.x * scale;
+                        let y = icon_bottom - size * (icon_base / app_menu_base) / 2.0 - size / 2.0;
+                        let (fill, stroke, dot_col) = if bright {
+                            (
+                                [0.0, 0.0, 0.0, 0.07],
+                                [0.04, 0.044, 0.072, 0.34],
+                                [0.09, 0.10, 0.16, 0.90],
+                            )
+                        } else {
+                            (
+                                [0.12, 0.14, 0.20, 0.18],
+                                [0.30, 0.33, 0.42, 0.30],
+                                [C_FG[0] * 0.95, C_FG[1] * 0.95, C_FG[2] * 0.95, 0.95],
+                            )
+                        };
+                        g.shape(surf, m([x, y, size, size]), size * 0.28, fill, stroke, 1.0 * scale);
+                        let cell = (size * 0.13).max(2.0 * scale);
+                        let gap = cell * 0.58;
+                        let grid = 3.0 * cell + 2.0 * gap;
+                        let gx0 = x + (size - grid) * 0.5;
+                        let gy0 = y + (size - grid) * 0.5;
+                        for r in 0..3 {
+                            for c in 0..3 {
+                                let col = if (r == 0 && c == 0) || (r == 1 && c == 1) || (r == 2 && c == 2) {
+                                    [C_BLUE[0] * 0.95, C_BLUE[1] * 0.95, C_BLUE[2] * 0.95, 0.95]
+                                } else {
+                                    dot_col
+                                };
+                                g.shape(
+                                    surf,
+                                    m([gx0 + c as f32 * (cell + gap), gy0 + r as f32 * (cell + gap), cell, cell]),
+                                    cell * 0.32,
+                                    col,
+                                    [0.0; 4],
+                                    0.0,
+                                );
+                            }
+                        }
+                    }
                     Kind::Add => {
                         let size = s.w * scale;
                         let x = s.x * scale;
-                        let y = icon_bottom - size * (ICON / ADD_BASE) / 2.0 - size / 2.0;
+                        let y = icon_bottom - size * (icon_base / add_base) / 2.0 - size / 2.0;
                         let (fill, stroke, plus) = if bright {
                             (
                                 [0.0, 0.0, 0.0, 0.07],
@@ -1183,9 +1351,13 @@ impl DockCore {
                         if let Some(e) = self.entries.get(s.entry) {
                             if !e.windows.is_empty() {
                                 let cx = (s.x + s.w / 2.0) * scale;
-                                let cy = panel_bottom - (PAD_BOTTOM / 2.0 - 1.0) * scale;
+                                let cy = panel_bottom - (pad_bottom / 2.0 - if is_taskbar { 0.5 } else { 1.0 }) * scale;
                                 if e.active {
-                                    let (w, h) = (14.0 * scale, 4.0 * scale);
+                                    let (w, h) = if is_taskbar {
+                                        (12.0 * scale, 3.0 * scale)
+                                    } else {
+                                        (14.0 * scale, 4.0 * scale)
+                                    };
                                     g.shape(
                                         surf,
                                         m([cx - w / 2.0, cy - h / 2.0, w, h]),
@@ -1195,7 +1367,7 @@ impl DockCore {
                                         0.0,
                                     );
                                 } else {
-                                    let r = 2.2 * scale;
+                                    let r = if is_taskbar { 1.8 * scale } else { 2.2 * scale };
                                     let c = if bright {
                                         [0.065, 0.07, 0.117, 0.65]
                                     } else {
@@ -1215,9 +1387,9 @@ impl DockCore {
             }
             if let Some(d) = &drag {
                 if let Some(t) = self.icons.get(&d.key) {
-                    let size = ICON * scale * 1.14;
-                    let cx = (d.x + ICON / 2.0) * scale;
-                    let cy = icon_bottom - ICON * scale / 2.0 - 6.0 * scale;
+                    let size = icon_base * scale * 1.14;
+                    let cx = (d.x + icon_base / 2.0) * scale;
+                    let cy = icon_bottom - icon_base * scale / 2.0 - 6.0 * scale;
                     for (grow, a) in [(9.0, 0.07), (5.5, 0.10), (2.5, 0.14)] {
                         let r = size + 2.0 * grow * scale;
                         g.shape(
@@ -1240,16 +1412,25 @@ impl DockCore {
             }
         }
 
-        // name pill of the icon under the pointer (hidden while a window preview is showing)
         let preview_covering = self.views[vi].preview.alpha > 0.08;
-        if label_alpha > 0.02 && !preview_covering {
+        let status_tooltip = self.render_status_tray(vi, &pg, surf, scale, bright, vertical, along, cross, !preview_covering);
+
+        // name pill of the icon under the pointer (hidden while a window preview is showing)
+        if !status_tooltip && label_alpha > 0.02 && !preview_covering {
             if let Some(si) = label_slot {
                 if let Some(s) = slots.get(si) {
-                    if let Some(e) = self.entries.get(s.entry).cloned() {
-                        let mut text = e.name.clone();
-                        if e.windows.len() > 1 {
-                            text.push_str(&format!("  ·  {}", e.windows.len()));
-                        }
+                    let pill_text = match s.kind {
+                        Kind::App => self.entries.get(s.entry).map(|e| {
+                            let mut text = e.name.clone();
+                            if e.windows.len() > 1 {
+                                text.push_str(&format!("  ·  {}", e.windows.len()));
+                            }
+                            text
+                        }),
+                        Kind::AppMenu => Some(tr(Msg::Applications).to_string()),
+                        _ => None,
+                    };
+                    if let Some(text) = pill_text {
                         if let Some((tw, th)) = self.text_tex(&text, 13.0 * scale, true) {
                             let g = self.gfx.as_ref().unwrap();
                             let (pw, ph) = (tw as f32 + 26.0 * scale, th as f32 + 14.0 * scale);
@@ -1285,6 +1466,291 @@ impl DockCore {
 
         self.render_preview(vi, surf, scale);
         self.render_menu(vi, surf, scale);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_status_tray(
+        &mut self,
+        vi: usize,
+        pg: &crate::dock::PanelGeom,
+        surf: (f32, f32),
+        scale: f32,
+        bright: bool,
+        vertical: bool,
+        along: f32,
+        cross: f32,
+        allow_tooltip: bool,
+    ) -> bool {
+        let items = self.status_widgets_layout(pg, &self.views[vi].layout);
+        if items.is_empty() {
+            return false;
+        }
+        let pos = self.views[vi].layout.pos;
+        let is_taskbar = self.views[vi].layout.is_taskbar();
+        let panel_h = pg.height;
+        let ptr = self.views[vi].layout.pointer;
+        let can_hover = allow_tooltip
+            && self.views[vi].menu.is_none()
+            && self.views[vi].layout.drag.is_none()
+            && self.views[vi].layout.reveal > 0.55;
+        let m = |r: [f32; 4]| map_rect(pos, r, cross);
+
+        // Pre-warm text textures before borrowing self.gfx.
+        let time_str = self.sys_status.time_str.clone();
+        let date_str = self.sys_status.date_str.clone();
+        let bat = self.sys_status.battery;
+        let wifi = self.sys_status.wifi;
+        let bat_label = match bat {
+            Some(b) => format!("{}%", b.percent),
+            None => "AC".to_string(),
+        };
+        let clock_px = (if is_taskbar { 11.5 } else { 13.0 }) * scale;
+        let date_px = (if is_taskbar { 9.5 } else { 10.5 }) * scale;
+        let bat_px = (if is_taskbar { 10.5 } else { 11.5 }) * scale;
+        let time_dim = if self.settings.show_clock {
+            self.text_tex(&time_str, clock_px, true)
+        } else {
+            None
+        };
+        let date_dim = if self.settings.show_clock {
+            self.text_tex(&date_str, date_px, false)
+        } else {
+            None
+        };
+        let bat_dim = if self.settings.show_battery && !vertical {
+            self.text_tex(&bat_label, bat_px, true)
+        } else {
+            None
+        };
+
+        let mut hovered_tip: Option<(f32, String)> = None;
+        let fg = if bright {
+            [0.08, 0.09, 0.14, 0.92]
+        } else {
+            [C_FG[0], C_FG[1], C_FG[2], 0.94]
+        };
+        let fg_dim = if bright {
+            [0.08, 0.09, 0.14, 0.30]
+        } else {
+            [C_FG[0], C_FG[1], C_FG[2], 0.28]
+        };
+        let sep_col = if bright {
+            [0.10, 0.11, 0.18, 0.24]
+        } else {
+            [1.0, 1.0, 1.0, 0.20]
+        };
+
+        {
+            let g = self.gfx.as_ref().unwrap();
+            // Leading divider before the status tray.
+            let first = items[0].rect;
+            let sep_pad_y = if is_taskbar { 9.0 } else { 14.0 };
+            let div_x = first[0] - (if is_taskbar { 8.0 } else { self.views[vi].layout.gap() + self.views[vi].layout.sep_w() * 0.5 });
+            let a = sep_col[3];
+            g.shape(
+                surf,
+                m([
+                    div_x * scale - 0.5 * scale,
+                    (pg.top + sep_pad_y) * scale,
+                    1.0 * scale,
+                    (panel_h - 2.0 * sep_pad_y) * scale,
+                ]),
+                0.0,
+                [sep_col[0] * a, sep_col[1] * a, sep_col[2] * a, a],
+                [0.0; 4],
+                0.0,
+            );
+
+            for it in &items {
+                let [ax, ay, aw, ah] = it.rect;
+                if can_hover {
+                    if let Some((px, py)) = ptr {
+                        if px >= ax - 2.0 && px <= ax + aw + 2.0 && py >= ay && py <= ay + ah {
+                            let tip = match it.kind {
+                                StatusKind::Wifi => match wifi {
+                                    sysinfo::WifiState::Connected(pct) => format!("Wi-Fi  ·  {pct}%"),
+                                    sysinfo::WifiState::Ethernet => tr(Msg::WifiEthernet).to_string(),
+                                    sysinfo::WifiState::Disconnected => tr(Msg::WifiOffline).to_string(),
+                                },
+                                StatusKind::Battery => match bat {
+                                    Some(b) if b.charging => {
+                                        format!("{}  ·  {}%", tr(Msg::BatteryCharging), b.percent)
+                                    }
+                                    Some(b) => format!("{}  ·  {}%", tr(Msg::BatteryLabel), b.percent),
+                                    None => format!("{}  ·  AC", tr(Msg::BatteryLabel)),
+                                },
+                                StatusKind::Clock => format!("{time_str}  ·  {date_str}"),
+                            };
+                            hovered_tip = Some((ax + aw * 0.5, tip));
+                        }
+                    }
+                }
+
+                // Visual center of this widget in actual surface pixels.
+                let wr = m([ax * scale, ay * scale, aw * scale, ah * scale]);
+                let (wcx, wcy) = (wr[0] + wr[2] * 0.5, wr[1] + wr[3] * 0.5);
+
+                match it.kind {
+                    StatusKind::Wifi => {
+                        let bars = wifi.bars();
+                        let bw = 3.0 * scale;
+                        let bgap = 2.0 * scale;
+                        let total_w = 4.0 * bw + 3.0 * bgap;
+                        let bx0 = wcx - total_w * 0.5;
+                        let base_y = wcy + 7.0 * scale;
+                        for bi in 0..4u8 {
+                            let bh = (4.5 + bi as f32 * 3.2) * scale;
+                            let active = match wifi {
+                                sysinfo::WifiState::Disconnected => false,
+                                sysinfo::WifiState::Ethernet => true,
+                                sysinfo::WifiState::Connected(_) => bi < bars || (bars == 1 && bi == 0),
+                            };
+                            let col = if active {
+                                if matches!(wifi, sysinfo::WifiState::Ethernet) {
+                                    [C_BLUE[0] * 0.95, C_BLUE[1] * 0.95, C_BLUE[2] * 0.95, 0.95]
+                                } else {
+                                    [fg[0] * fg[3], fg[1] * fg[3], fg[2] * fg[3], fg[3]]
+                                }
+                            } else {
+                                [fg_dim[0] * fg_dim[3], fg_dim[1] * fg_dim[3], fg_dim[2] * fg_dim[3], fg_dim[3]]
+                            };
+                            g.shape(
+                                surf,
+                                [bx0 + bi as f32 * (bw + bgap), base_y - bh, bw, bh],
+                                1.2 * scale,
+                                col,
+                                [0.0; 4],
+                                0.0,
+                            );
+                        }
+                        if matches!(wifi, sysinfo::WifiState::Disconnected) {
+                            let r = 2.6 * scale;
+                            g.shape(
+                                surf,
+                                [bx0 + total_w - r * 1.4, base_y - r * 1.4, 2.0 * r, 2.0 * r],
+                                r,
+                                [0.92 * 0.95, 0.28 * 0.95, 0.27 * 0.95, 0.95],
+                                [0.0; 4],
+                                0.0,
+                            );
+                        }
+                    }
+                    StatusKind::Battery => {
+                        let bw = 20.0 * scale;
+                        let bh = 11.0 * scale;
+                        let nub_w = 2.2 * scale;
+                        let pct_w = bat_dim.map_or(0.0, |(tw, _)| tw as f32 + 4.0 * scale);
+                        let bx = wcx - (bw + nub_w + pct_w) * 0.5;
+                        let by = wcy - bh * 0.5;
+                        let stroke = [fg[0] * 0.85, fg[1] * 0.85, fg[2] * 0.85, 0.85];
+                        g.shape(surf, [bx, by, bw, bh], 2.5 * scale, [0.0; 4], stroke, 1.2 * scale);
+                        g.shape(
+                            surf,
+                            [bx + bw + 0.8 * scale, wcy - 2.4 * scale, nub_w, 4.8 * scale],
+                            1.0 * scale,
+                            stroke,
+                            [0.0; 4],
+                            0.0,
+                        );
+                        let frac = bat.map_or(1.0, |b| (b.percent as f32 / 100.0).clamp(0.0, 1.0));
+                        let inner_max = (bw - 4.4 * scale).max(0.0);
+                        let fw = (inner_max * frac).max(if frac > 0.0 { 2.0 * scale } else { 0.0 });
+                        let fill_rgb = match bat {
+                            Some(b) if b.charging => [0.30, 0.85, 0.45],
+                            Some(b) if b.percent <= 20 => [0.95, 0.32, 0.30],
+                            _ => [fg[0], fg[1], fg[2]],
+                        };
+                        let fa = 0.94;
+                        g.shape(
+                            surf,
+                            [bx + 2.2 * scale, by + 2.2 * scale, fw, bh - 4.4 * scale],
+                            1.2 * scale,
+                            [fill_rgb[0] * fa, fill_rgb[1] * fa, fill_rgb[2] * fa, fa],
+                            [0.0; 4],
+                            0.0,
+                        );
+                        if let Some((tw, th)) = bat_dim {
+                            let key = (bat_label.clone(), (bat_px * 10.0) as u32, true);
+                            if let Some((t, _, _)) = self.labels.get(&key) {
+                                g.texture(
+                                    surf,
+                                    t,
+                                    [
+                                        (bx + bw + nub_w + 4.5 * scale).round(),
+                                        (wcy - th as f32 * 0.5).round(),
+                                        tw as f32,
+                                        th as f32,
+                                    ],
+                                    [fg[0] * fg[3], fg[1] * fg[3], fg[2] * fg[3], fg[3]],
+                                    true,
+                                );
+                            }
+                        }
+                    }
+                    StatusKind::Clock => {
+                        if let (Some((tw, th)), Some((dw, dh))) = (time_dim, date_dim) {
+                            let line_gap = 1.5 * scale;
+                            let total_h = th as f32 + line_gap + dh as f32;
+                            let ty = (wcy - total_h * 0.5).round();
+                            let dy = ty + th as f32 + line_gap;
+                            let tkey = (time_str.clone(), (clock_px * 10.0) as u32, true);
+                            if let Some((t, _, _)) = self.labels.get(&tkey) {
+                                g.texture(
+                                    surf,
+                                    t,
+                                    [(wcx - tw as f32 * 0.5).round(), ty, tw as f32, th as f32],
+                                    [fg[0] * fg[3], fg[1] * fg[3], fg[2] * fg[3], fg[3]],
+                                    true,
+                                );
+                            }
+                            let dkey = (date_str.clone(), (date_px * 10.0) as u32, false);
+                            if let Some((t, _, _)) = self.labels.get(&dkey) {
+                                let da = fg[3] * 0.72;
+                                g.texture(
+                                    surf,
+                                    t,
+                                    [(wcx - dw as f32 * 0.5).round(), dy, dw as f32, dh as f32],
+                                    [fg[0] * da, fg[1] * da, fg[2] * da, da],
+                                    true,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Some((anchor_along, text)) = hovered_tip {
+            if let Some((tw, th)) = self.text_tex(&text, 12.0 * scale, true) {
+                let g = self.gfx.as_ref().unwrap();
+                let (pw, ph) = (tw as f32 + 22.0 * scale, th as f32 + 12.0 * scale);
+                let cx = anchor_along * scale;
+                let (pa, pc) = if vertical { (ph, pw) } else { (pw, ph) };
+                let a0 = (cx - pa / 2.0).clamp(4.0 * scale, (along - pa - 4.0 * scale).max(4.0 * scale));
+                let c0 = pg.top * scale - 10.0 * scale - pc;
+                let [x, y, _, _] = m([a0, c0, pa, pc]);
+                g.shape(
+                    surf,
+                    [x, y, pw, ph],
+                    ph / 2.0,
+                    [0.055 * 0.85, 0.062 * 0.85, 0.094 * 0.85, 0.85],
+                    [0.18, 0.19, 0.24, 0.22],
+                    1.0 * scale,
+                );
+                let key = (text, (12.0 * scale * 10.0) as u32, true);
+                if let Some((t, _, _)) = self.labels.get(&key) {
+                    g.texture(
+                        surf,
+                        t,
+                        [x + 11.0 * scale, y + 6.0 * scale, tw as f32, th as f32],
+                        [C_FG[0], C_FG[1], C_FG[2], 1.0],
+                        true,
+                    );
+                }
+                return true;
+            }
+        }
+        false
     }
 
     fn fit_preview_title(&mut self, text: &str, max_w: f32) -> String {
@@ -1628,10 +2094,11 @@ impl DockCore {
         }
         let in_preview = {
             let v = &self.views[vi];
+            let panel_edge = v.layout.bottom_gap() + v.layout.panel_h();
             v.layout.drag.is_none()
                 && v.preview.is_visible()
                 && v.preview.popup.as_ref().is_some_and(|p| {
-                    p.captures_pointer(v.layout.pos, v.layout.screen_size(), BOTTOM_GAP + PANEL_H, pos.0, pos.1)
+                    p.captures_pointer(v.layout.pos, v.layout.screen_size(), panel_edge, pos.0, pos.1)
                 })
         };
         if in_preview {
@@ -1641,9 +2108,11 @@ impl DockCore {
                 v.preview.want_open = true;
                 v.preview.pending = None;
                 v.layout.preview_open = true;
+                let bg = v.layout.bottom_gap();
+                let pb = v.layout.pad_bottom();
                 let p = v.preview.popup.as_mut().unwrap();
                 let anchor = p.anchor_along;
-                v.layout.pointer = Some((anchor, v.layout.h - BOTTOM_GAP - PAD_BOTTOM - 8.0));
+                v.layout.pointer = Some((anchor, v.layout.h - bg - pb - 8.0));
                 let hit = p.hit_test(pos.0, pos.1);
                 let changed = p.hover != hit;
                 p.hover = hit;
@@ -1841,10 +2310,21 @@ impl DockCore {
         }
         let apos = self.views[vi].layout.to_abs(pos);
         let Some(si) = self.views[vi].layout.slot_at(apos.0) else {
+            if button == BTN_RIGHT {
+                let pg = self.views[vi].layout.panel_geom();
+                if apos.1 >= pg.top && apos.0 >= pg.left && apos.0 <= pg.left + pg.width {
+                    self.open_settings_menu_at(vi, apos.0, actions);
+                }
+            }
             return;
         };
         let slot = self.views[vi].layout.slots[si].clone();
         match slot.kind {
+            Kind::AppMenu => match button {
+                BTN_LEFT => actions.open_app_menu = true,
+                BTN_RIGHT => self.open_settings_menu(vi, si, actions),
+                _ => {}
+            },
             Kind::Add => match button {
                 BTN_LEFT => self.prepare_add_app_dialog(actions),
                 BTN_RIGHT => self.open_settings_menu(vi, si, actions),
@@ -1971,10 +2451,36 @@ impl DockCore {
         self.place_menu(vi, si, items, None, actions);
     }
 
+    pub fn open_settings_menu_at(&mut self, vi: usize, along: f32, actions: &mut CoreActions) {
+        let items = vec![MenuItem {
+            label: tr(Msg::SettingsMenu).to_string(),
+            kind: ItemKind::Item(MenuAction::OpenSettings),
+        }];
+        let far = self.views[vi].layout.bottom_gap() + self.views[vi].layout.panel_h();
+        self.place_menu_at(vi, along, far, items, None, actions);
+    }
+
     fn place_menu(
         &mut self,
         vi: usize,
         si: usize,
+        items: Vec<MenuItem>,
+        key: Option<String>,
+        actions: &mut CoreActions,
+    ) {
+        let (mid, far) = {
+            let l = &self.views[vi].layout;
+            let s = &l.slots[si];
+            (s.x + s.w / 2.0, l.bottom_gap() + l.pad_bottom() + s.w)
+        };
+        self.place_menu_at(vi, mid, far, items, key, actions);
+    }
+
+    fn place_menu_at(
+        &mut self,
+        vi: usize,
+        mid: f32,
+        far: f32,
         items: Vec<MenuItem>,
         key: Option<String>,
         actions: &mut CoreActions,
@@ -2000,9 +2506,6 @@ impl DockCore {
                 })
                 .sum::<f32>();
         let v = &mut self.views[vi];
-        let s = &v.layout.slots[si];
-        let far = BOTTOM_GAP + PAD_BOTTOM + s.w;
-        let mid = s.x + s.w / 2.0;
         let (sw, sh) = v.layout.screen_size();
         let (x, y) = match v.layout.pos {
             Position::Bottom => (mid - w / 2.0, sh - far - 14.0 - h),
@@ -2203,7 +2706,9 @@ impl DockCore {
                         }
                         Some(x) => {
                             if let Ok(x) = x.parse::<f32>() {
-                                v.layout.pointer = Some((x, v.layout.h - BOTTOM_GAP - PAD_BOTTOM - 8.0));
+                                let bg = v.layout.bottom_gap();
+                                let pb = v.layout.pad_bottom();
+                                v.layout.pointer = Some((x, v.layout.h - bg - pb - 8.0));
                                 v.fake_until = Some(now + Duration::from_secs(4));
                             }
                         }

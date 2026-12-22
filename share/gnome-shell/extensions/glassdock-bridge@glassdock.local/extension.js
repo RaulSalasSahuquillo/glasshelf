@@ -1,6 +1,7 @@
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
 export default class GlassDockBridgeExtension extends Extension {
@@ -238,6 +239,10 @@ export default class GlassDockBridgeExtension extends Extension {
         try {
             msg = JSON.parse(line);
         } catch (_e) {
+            return;
+        }
+        if (msg.cmd === 'apps') {
+            Main.overview.showApps();
             return;
         }
         const idNum = Number(msg.id);

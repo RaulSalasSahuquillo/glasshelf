@@ -265,6 +265,8 @@ uniform sampler2D u_backdrop;
 uniform vec3 u_pointer;
 uniform float u_lum;
 uniform float u_time;
+uniform float u_opacity;
+uniform float u_border;
 in vec2 v_px;
 out vec4 o_color;
 float sd_round_box(vec2 p, vec2 b, float r) {
@@ -272,6 +274,8 @@ float sd_round_box(vec2 p, vec2 b, float r) {
     return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
 }
 void main() {
+    float op = clamp(u_opacity, 0.0, 1.0);
+    float border = clamp(u_border, 0.0, 1.0);
     vec2 c = u_panel.xy + u_panel.zw * 0.5;
     float d = sd_round_box(v_px - c, u_panel.zw * 0.5, u_radius);   // < 0 inside
     float cov = clamp(0.5 - d, 0.0, 1.0);
@@ -286,11 +290,11 @@ void main() {
     vec2 uv = (v_px + u_sample_shift - n * (t * t) * 22.0 * u_scale) / u_surface;
     vec3 col = textureLod(u_backdrop, uv, 1.0).rgb;
     col = mix(col, vec3(0.1, 0.11, 0.16), 0.20);
-    float rim = smoothstep(2.0 * u_scale, 0.0, depth);
+    float rim = smoothstep(2.0 * u_scale, 0.0, depth) * border;
     col += rim * 0.35;
-    float a = 0.90 * cov;
+    float a = op * cov;
     // shadow
-    float sh = exp(-pow(max(d, 0.0) / (10.0 * u_scale), 2.0)) * 0.30 * (1.0 - cov);
+    float sh = exp(-pow(max(d, 0.0) / (10.0 * u_scale), 2.0)) * 0.30 * op * border * (1.0 - cov);
     o_color = vec4(col * a, a) + vec4(0.0, 0.0, 0.0, sh);
 }
 "#;
@@ -547,7 +551,7 @@ impl Gfx {
         );
     }
 
-    /// Glass capsule (with its drop shadow) drawn over `quad_rect`.
+    /// Glass capsule or flat taskbar (with its drop shadow) drawn over `quad_rect`.
     /// `glass_mode`: `0.0` = refracted snapshot, `1.0` = compositor-blur veil, `2.0` = standalone frost.
     #[allow(clippy::too_many_arguments)]
     pub fn glass(
@@ -555,6 +559,7 @@ impl Gfx {
         surf: (f32, f32),
         backdrop: &Tex,
         panel: [f32; 4],
+        radius: f32,
         quad_rect: [f32; 4],
         scale: f32,
         sample_shift: (f32, f32),
@@ -562,6 +567,8 @@ impl Gfx {
         lum: f32,
         time: f32,
         glass_mode: f32,
+        opacity: f32,
+        border: f32,
         accent: &crate::accent::Look,
     ) {
         let g = &self.glass;
@@ -574,14 +581,15 @@ impl Gfx {
             unsafe { self.gl.uniform_1_i32(Some(&l), 0) }
         }
         self.u4(g, "u_panel", panel[0], panel[1], panel[2], panel[3]);
-        // A capsule whatever its direction: the radius is half of the thin side.
-        self.u1(g, "u_radius", panel[2].min(panel[3]) * 0.5);
+        self.u1(g, "u_radius", radius);
         self.u1(g, "u_scale", scale);
         self.u2(g, "u_sample_shift", sample_shift.0, sample_shift.1);
         self.u3(g, "u_pointer", pointer.0, pointer.1, pointer.2);
         self.u1(g, "u_lum", lum);
         self.u1(g, "u_time", time);
         self.u1(g, "u_live", glass_mode);
+        self.u1(g, "u_opacity", opacity.clamp(0.0, 1.0));
+        self.u1(g, "u_border", border.clamp(0.0, 1.0));
         self.u3(g, "u_accent_a", accent.a[0], accent.a[1], accent.a[2]);
         self.u3(g, "u_accent_b", accent.b[0], accent.b[1], accent.b[2]);
         self.u1(g, "u_accent_amt", accent.amt);

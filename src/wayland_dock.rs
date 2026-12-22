@@ -306,6 +306,11 @@ pub fn run() -> Result<()> {
                     app.core.reload_settings(hypr_txt.as_deref(), &mut actions);
                     app.process_actions(actions);
                 }
+                if app.core.refresh_sys_status() {
+                    for vi in 0..app.core.views.len() {
+                        app.request_redraw(vi);
+                    }
+                }
                 TimeoutAction::ToDuration(Duration::from_secs(2))
             },
         )
@@ -532,6 +537,24 @@ impl WaylandApp {
         }
         if actions.sync_effects {
             self.sync_effects();
+        }
+        if actions.open_app_menu && !desktop::open_app_menu(self.core.desktop_env) {
+            let apps: Vec<(String, String, String)> = self
+                .core
+                .catalog
+                .visible()
+                .into_iter()
+                .map(|a| (a.id.clone(), a.name.replace('\n', " "), a.icon.clone()))
+                .collect();
+            let catalog = self.core.catalog.clone();
+            let prompt = crate::i18n::tr(crate::i18n::Msg::Applications).to_string();
+            std::thread::spawn(move || {
+                if let Some(id) = desktop::pick_app(&apps, &prompt) {
+                    if let Some(app) = catalog.get(&id) {
+                        model::launch(app, None);
+                    }
+                }
+            });
         }
         if let Some((apps, prompt)) = actions.spawn_add_picker.take() {
             let tx = self.add_tx.clone();
@@ -790,7 +813,7 @@ impl WaylandApp {
         let c = &mut self.core.views[vi];
         let wl = &mut self.wl_views[vi];
         let surface = wl.layer.wl_surface();
-        if self.core.settings.blur_dock && c.layout.reveal >= 0.02 {
+        if self.core.settings.blur_dock && self.core.settings.bg_opacity > 0.02 && c.layout.reveal >= 0.02 {
             let pg = c.layout.panel_geom();
             let r = map_rect(c.layout.pos, [pg.left, pg.top, pg.width, pg.height], c.layout.h);
             let rect = (

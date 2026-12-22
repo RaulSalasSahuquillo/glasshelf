@@ -20,6 +20,7 @@ Hyprland with `env = NAME,value` placed **before** `exec-once = glassdock-launch
 | `GLASSDOCK_SOCKET` | `$XDG_RUNTIME_DIR/glassdock.sock` | Control socket used by `glassdockctl` and by the settings window to tell the dock to reload. |
 | `GLASSDOCK_PINNED` | `$XDG_CONFIG_HOME/glassdock/pinned.json` (`~/.config/glassdock/pinned.json`) | Path of the pinned-apps file. |
 | `GLASSDOCK_LANG` | derived from `LC_ALL`, `LC_MESSAGES`, `LANG` | `en` or `es`. Only the dock's own menu text is translated; app names come from `.desktop` files. |
+| `GLASSDOCK_APP_MENU_CMD` | auto-detected launcher | Command executed when clicking the optional app menu button (e.g. `"rofi -show drun"`). |
 | `GLASSDOCK_DEBUG` | unset | Any value turns on verbose logging of outputs, input and capture events on stderr. |
 | `GLASSDOCK_BIN` | next to `glassdock-launch`, then `$PATH` | Which binary `glassdock-launch` runs. |
 | `__EGL_VENDOR_LIBRARY_FILENAMES` | Mesa on hybrid Intel/AMD + NVIDIA systems | Standard glvnd variable. Set it yourself to choose another GPU; GlassDock only forces Mesa automatically when both an iGPU and a discrete NVIDIA GPU are detected. |
@@ -45,6 +46,14 @@ and numbers are clamped to their range:
 ```json
 {
   "position": "bottom",
+  "dock_style": "dock",
+  "taskbar_outline": true,
+  "hover_glow": true,
+  "bg_opacity": 0.55,
+  "show_app_menu": false,
+  "show_clock": false,
+  "show_battery": false,
+  "show_wifi": false,
   "auto_hide": true,
   "live_glass": true,
   "magnification": true,
@@ -57,7 +66,15 @@ and numbers are clamped to their range:
 | Key | Default | Range | Meaning |
 | --- | --- | --- | --- |
 | `position` | `"bottom"` | `bottom`, `top`, `left`, `right` | Screen edge the dock sits on (centred along it; icons run vertically for `left`/`right`). Applied live; a missing or unknown value means `bottom`. |
-| `auto_hide` | `true` | | Hide the dock until the pointer touches its screen edge. `false` keeps it visible and reserves its thickness (78 px) on that edge so windows are not placed under it. |
+| `dock_style` | `"dock"` | `dock`, `taskbar` | Visual style: floating rounded capsule (`dock`) or compact edge-to-edge Windows 11-style bar (`taskbar`, 40 px thick). |
+| `taskbar_outline` | `true` | | Show the glass border/outline around the compact bar (`dock_style: "taskbar"`). Set to `false` for a completely borderless bar. |
+| `hover_glow` | `true` | | Show the soft light/glow on the glass that follows the cursor over the dock. |
+| `bg_opacity` | `0.55` | 0.0 to 1.0 | Opacity of the glass background veil (0.0 is fully transparent; 1.0 is solid). |
+| `show_app_menu` | `false` | | Show an application menu launcher button inside the dock/taskbar. |
+| `show_clock` | `false` | | Show the current local time and date in the status tray. |
+| `show_battery` | `false` | | Show battery percentage and charging indicator (read from `/sys/class/power_supply`). |
+| `show_wifi` | `false` | | Show Wi-Fi signal strength bars or wired network status (read from `/proc/net/wireless` and `/sys/class/net`). |
+| `auto_hide` | `true` | | Hide the dock until the pointer touches its screen edge. `false` keeps it visible and reserves its thickness (78 px for `dock`, 40 px for `taskbar`) on that edge so windows are not placed under it. |
 | `live_glass` | `true` | | Uses live compositor blur where supported (Hyprland with the `glassdock-live` layer rule, or KDE Plasma KWin blur automatically) or standalone frosted glass on other desktops, so moving content stays clean behind the dock. `false`: refracted snapshot (`wlr-screencopy` on wlroots/Hyprland or X11 capture), captured whenever the dock appears. On Hyprland, a smaller `decoration:blur:size` (e.g. 4 with 2 passes) keeps more detail visible. |
 | `magnification` | `true` | | Icons grow under the pointer. |
 | `zoom` | `1.78` | 1.25 to 5.0 | Peak magnification. A lower value also makes the dock surface shorter. |

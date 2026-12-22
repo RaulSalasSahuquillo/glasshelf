@@ -4,6 +4,38 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 adheres to [Semantic Versioning](https://semver.org/).
 
+## [1.0.0] - 2026-12-22
+
+### Added
+- **Compact edge-to-edge taskbar mode** (`"dock_style": "taskbar"`): a sleek 40 px Windows 11-style
+  bar spanning the full monitor edge with flush corners, centered icons that automatically shift to
+  avoid the status tray, and reduced exclusive zone (40 px vs 78 px).
+- **Compact bar outline toggle** (`"taskbar_outline"`): optionally hide the outer border, shadow,
+  rim light, inner shading, and accent ring for a completely borderless compact bar.
+- **Adjustable background opacity** (`"bg_opacity"`, `0.0` to `1.0`, default `0.55`): live shader
+  control across snapshot, compositor-blur, and standalone frosted glass modes.
+- **Cursor glow toggle** (`"hover_glow"`, default `true`): disable the soft light that follows the
+  pointer over the glass surface (also skips unnecessary hover animation frames).
+- **Optional app menu button** (`"show_app_menu"`, default `false`): 3×3 grid launcher button
+  supporting `GLASSDOCK_APP_MENU_CMD`, the GNOME Shell bridge (`Main.overview.showApps()`), native
+  KDE/XFCE/Cinnamon menus, and `rofi`, `wofi`, `fuzzel`, `walker`, `nwg-drawer`, `xfce4-appfinder`,
+  or `ulauncher-toggle` fallbacks.
+- **Optional system status widgets** (zero subprocesses, polled every 2 s):
+  - **Clock & date** (`"show_clock"`): local 24h time and localized date (`DD/MM` ES, `MM/DD` EN).
+  - **Battery level** (`"show_battery"`): percentage and charging state from `/sys/class/power_supply`
+    (filters out peripheral `scope=Device` batteries and averages multiple system batteries).
+  - **Wi-Fi & network** (`"show_wifi"`): wireless signal bars from `/proc/net/wireless`, wired
+    Ethernet status, or disconnected indicator, with hover tooltips.
+- Right-clicking the taskbar background or status tray now opens **Dock settings…**.
+
+### Changed
+- **Two-tab Settings window** (`560 × 790`, English & Spanish): reorganized into *Appearance* and
+  *Bar & widgets* tabs so every option fits cleanly on laptop and HiDPI displays.
+
+### Fixed
+- Fixed a restart lock race in `glassdock-launch` by waiting up to 1 s with `flock -w 1` instead of
+  failing immediately with `flock -n`, and added `glassdock-launch --restart`.
+
 ## [0.9.0] - 2026-12-07
 
 ### Added

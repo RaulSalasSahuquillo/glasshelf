@@ -7,11 +7,12 @@
 //! `map_pt`, `unmap_pt`, `map_rect` and `map_vec` turn abstract coordinates into surface
 //! coordinates (and back) for the bottom, top, left and right docks. Only the code that talks to
 //! the screen (drawing, pointer, input region, layer-shell) needs them.
-use crate::config::Position;
+use crate::config::{DockStyle, Position};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 pub const ICON: f32 = 44.0;
+pub const APP_MENU_BASE: f32 = 36.0;
 pub const ADD_BASE: f32 = 34.0;
 pub const SEP_W: f32 = 14.0;
 pub const GAP: f32 = 6.0;
@@ -23,6 +24,19 @@ pub const ZOOM: f32 = 1.78;
 pub const ZOOM_RANGE: f32 = 2.7 * (ICON + GAP);
 pub const BOTTOM_GAP: f32 = 10.0;
 pub const SIDE_MARGIN: f32 = 56.0;
+
+// Compact Windows 11-style edge-to-edge taskbar metrics.
+pub const TASKBAR_ICON: f32 = 26.0;
+pub const TASKBAR_APP_MENU_BASE: f32 = 24.0;
+pub const TASKBAR_ADD_BASE: f32 = 22.0;
+pub const TASKBAR_SEP_W: f32 = 10.0;
+pub const TASKBAR_GAP: f32 = 5.0;
+pub const TASKBAR_PAD_X: f32 = 12.0;
+pub const TASKBAR_PAD_TOP: f32 = 6.0;
+pub const TASKBAR_PAD_BOTTOM: f32 = 8.0;
+pub const TASKBAR_PANEL_H: f32 = TASKBAR_PAD_TOP + TASKBAR_ICON + TASKBAR_PAD_BOTTOM; // 40
+pub const TASKBAR_BOTTOM_GAP: f32 = 0.0;
+pub const TASKBAR_ZOOM_RANGE: f32 = 2.7 * (TASKBAR_ICON + TASKBAR_GAP);
 /// Room above the icons for the name pill and the context menu (the surface has a fixed, transparent size).
 pub const LABEL_SPACE: f32 = 340.0;
 pub const HOT_H: f32 = 4.0;
@@ -42,6 +56,7 @@ pub const CAPTURE_WAIT: Duration = Duration::from_millis(350);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
+    AppMenu,
     App,
     Sep,
     Add,
@@ -164,6 +179,12 @@ pub struct Layout {
     pub shift: HashMap<String, f32>,
     /// Screen edge of the dock (see the module docs for the abstract space).
     pub pos: Position,
+    /// Visual style (`Dock` floating capsule or `Taskbar` edge-to-edge compact bar).
+    pub style: DockStyle,
+    /// Logical length along the dock reserved at the trailing edge for system status widgets.
+    pub status_reserve: f32,
+    /// Enable the soft cursor-following glow on the glass surface.
+    pub hover_glow: bool,
 }
 
 impl Layout {
@@ -192,9 +213,100 @@ impl Layout {
             drag: None,
             shift: HashMap::new(),
             pos: Position::Bottom,
+            style: DockStyle::Dock,
+            status_reserve: 0.0,
+            hover_glow: true,
         };
         l.resize_for_slots();
         l
+    }
+
+    pub fn is_taskbar(&self) -> bool {
+        self.style == DockStyle::Taskbar
+    }
+    pub fn icon_size(&self) -> f32 {
+        if self.is_taskbar() {
+            TASKBAR_ICON
+        } else {
+            ICON
+        }
+    }
+    pub fn app_menu_base(&self) -> f32 {
+        if self.is_taskbar() {
+            TASKBAR_APP_MENU_BASE
+        } else {
+            APP_MENU_BASE
+        }
+    }
+    pub fn add_base(&self) -> f32 {
+        if self.is_taskbar() {
+            TASKBAR_ADD_BASE
+        } else {
+            ADD_BASE
+        }
+    }
+    pub fn sep_w(&self) -> f32 {
+        if self.is_taskbar() {
+            TASKBAR_SEP_W
+        } else {
+            SEP_W
+        }
+    }
+    pub fn gap(&self) -> f32 {
+        if self.is_taskbar() {
+            TASKBAR_GAP
+        } else {
+            GAP
+        }
+    }
+    pub fn pad_x(&self) -> f32 {
+        if self.is_taskbar() {
+            TASKBAR_PAD_X
+        } else {
+            PAD_X
+        }
+    }
+    pub fn pad_top(&self) -> f32 {
+        if self.is_taskbar() {
+            TASKBAR_PAD_TOP
+        } else {
+            PAD_TOP
+        }
+    }
+    pub fn pad_bottom(&self) -> f32 {
+        if self.is_taskbar() {
+            TASKBAR_PAD_BOTTOM
+        } else {
+            PAD_BOTTOM
+        }
+    }
+    pub fn panel_h(&self) -> f32 {
+        if self.is_taskbar() {
+            TASKBAR_PANEL_H
+        } else {
+            PANEL_H
+        }
+    }
+    pub fn bottom_gap(&self) -> f32 {
+        if self.is_taskbar() {
+            TASKBAR_BOTTOM_GAP
+        } else {
+            BOTTOM_GAP
+        }
+    }
+    pub fn zoom_range(&self) -> f32 {
+        if self.is_taskbar() {
+            TASKBAR_ZOOM_RANGE
+        } else {
+            ZOOM_RANGE
+        }
+    }
+    pub fn panel_radius(&self) -> f32 {
+        if self.is_taskbar() {
+            0.0
+        } else {
+            self.panel_h() * 0.5
+        }
     }
 
     /// Size `(width, height)` of the surface on the screen.
@@ -216,34 +328,64 @@ impl Layout {
         if !self.magnify {
             return 1.0;
         }
+        let icon = self.icon_size();
+        let gap = self.gap();
+        let zr = self.zoom_range();
+        let margin = if self.is_taskbar() { 0.0 } else { 2.0 * SIDE_MARGIN };
         // Never wider than the monitor: with many icons the peak zoom is reduced until the
         // magnified dock (and its surface) still fits in `max_w`.
-        let room = self.max_w - 2.0 * SIDE_MARGIN - self.rest_total();
-        let cap = 1.0 + room.max(0.0) / (ICON * (ZOOM_RANGE / (ICON + GAP)) * 1.15);
+        let room = self.max_w - margin - self.rest_total();
+        let cap = 1.0 + room.max(0.0) / (icon * (zr / (icon + gap)) * 1.15);
         self.zoom.max(1.0).min(cap.max(1.0))
     }
 
-    pub fn rest_total(&self) -> f32 {
+    pub fn slots_rest_width(&self) -> f32 {
         let n = self.slots.len();
         if n == 0 {
-            return 2.0 * PAD_X + ICON;
+            return self.icon_size();
         }
-        2.0 * PAD_X + self.slots.iter().map(|s| s.base).sum::<f32>() + GAP * (n as f32 - 1.0)
+        self.slots.iter().map(|s| s.base).sum::<f32>() + self.gap() * (n as f32 - 1.0)
     }
 
-    /// Computes the surface size (even width and height). Returns `true` if it changed.
+    fn status_block_width(&self) -> f32 {
+        if self.status_reserve <= 0.0 {
+            return 0.0;
+        }
+        if self.is_taskbar() {
+            self.gap() + self.status_reserve
+        } else {
+            self.gap() + self.sep_w() + self.gap() + self.status_reserve
+        }
+    }
+
+    pub fn rest_total(&self) -> f32 {
+        2.0 * self.pad_x() + self.slots_rest_width() + self.status_block_width()
+    }
+
+    /// Computes the surface size. Returns `true` if it changed.
     pub fn resize_for_slots(&mut self) -> bool {
         let z = self.eff_zoom();
-        let extra = (z - 1.0) * ICON * (ZOOM_RANGE / (ICON + GAP)) * 1.15;
-        let mut w = (self.rest_total() + extra).ceil() as i32 + 2 * SIDE_MARGIN as i32;
-        if self.window_preview {
-            w = w.max(760);
+        let icon = self.icon_size();
+        let gap = self.gap();
+        let zr = self.zoom_range();
+        let mut w = if self.is_taskbar() && self.max_w.is_finite() {
+            (self.max_w.round() as i32).max(2)
+        } else {
+            let extra = (z - 1.0) * icon * (zr / (icon + gap)) * 1.15;
+            let mut w = (self.rest_total() + extra).ceil() as i32 + 2 * SIDE_MARGIN as i32;
+            if self.window_preview {
+                w = w.max(760);
+            }
+            w += w % 2;
+            if self.max_w.is_finite() {
+                w = w.min(self.max_w as i32 - (self.max_w as i32) % 2);
+            }
+            w
+        };
+        if !self.is_taskbar() {
+            w = w.max(2);
         }
-        w += w % 2;
-        if self.max_w.is_finite() {
-            w = w.min(self.max_w as i32 - (self.max_w as i32) % 2);
-        }
-        let mut h = (z * ICON + PAD_TOP + PAD_BOTTOM + BOTTOM_GAP + LABEL_SPACE + 24.0).ceil() as i32;
+        let mut h = (z * icon + self.pad_top() + self.pad_bottom() + self.bottom_gap() + LABEL_SPACE + 24.0).ceil() as i32;
         h += h % 2;
         let changed = (w as f32 - self.w).abs() > 0.5 || (h as f32 - self.h).abs() > 0.5;
         self.w = w as f32;
@@ -251,13 +393,37 @@ impl Layout {
         changed
     }
 
+    fn slots_start_x(&self, slots_w: f32, panel_left: f32) -> f32 {
+        let pad_x = self.pad_x();
+        if self.is_taskbar() {
+            let right_reserve = if self.status_reserve > 0.0 {
+                self.status_reserve + self.gap()
+            } else {
+                0.0
+            };
+            let max_right = (self.w - pad_x - right_reserve).max(pad_x);
+            (self.w / 2.0 - slots_w / 2.0)
+                .min(max_right - slots_w)
+                .max(pad_x)
+        } else {
+            panel_left + pad_x
+        }
+    }
+
     pub fn rest_centers(&self) -> Vec<f32> {
         let total = self.rest_total();
-        let mut x = self.w / 2.0 - total / 2.0 + PAD_X;
+        let slots_w = self.slots_rest_width();
+        let panel_left = if self.is_taskbar() {
+            0.0
+        } else {
+            self.w / 2.0 - total / 2.0
+        };
+        let mut x = self.slots_start_x(slots_w, panel_left);
+        let gap = self.gap();
         let mut out = Vec::with_capacity(self.slots.len());
         for s in &self.slots {
             out.push(x + s.base / 2.0);
-            x += s.base + GAP;
+            x += s.base + gap;
         }
         out
     }
@@ -265,16 +431,23 @@ impl Layout {
     /// Current positions from each element's animated scale. Returns `(left, total_width)`.
     pub fn layout(&mut self) -> (f32, f32) {
         let n = self.slots.len();
-        let mut total = 2.0 * PAD_X + GAP * (n.max(1) as f32 - 1.0);
+        let gap = self.gap();
+        let pad_x = self.pad_x();
+        let mut slots_w = gap * (n.max(1) as f32 - 1.0);
         for s in &mut self.slots {
             s.w = if s.kind == Kind::Sep { s.base } else { s.base * s.s };
-            total += s.w;
+            slots_w += s.w;
         }
-        let left = self.w / 2.0 - total / 2.0;
-        let mut x = left + PAD_X;
+        let (left, total) = if self.is_taskbar() {
+            (0.0, self.w)
+        } else {
+            let total = 2.0 * pad_x + slots_w + self.status_block_width();
+            (self.w / 2.0 - total / 2.0, total)
+        };
+        let mut x = self.slots_start_x(slots_w, left);
         for s in &mut self.slots {
             s.x = x + self.shift.get(&s.key).copied().unwrap_or(0.0);
-            x += s.w + GAP;
+            x += s.w + gap;
         }
         (left, total)
     }
@@ -301,9 +474,10 @@ impl Layout {
     }
 
     pub fn slot_at(&self, x: f32) -> Option<usize> {
+        let half_gap = self.gap() / 2.0;
         self.slots
             .iter()
-            .position(|s| s.interactive() && s.x - GAP / 2.0 <= x && x <= s.x + s.w + GAP / 2.0)
+            .position(|s| s.interactive() && s.x - half_gap <= x && x <= s.x + s.w + half_gap)
     }
 
     pub fn want_visible(&self, now: Instant) -> bool {
@@ -319,19 +493,21 @@ impl Layout {
     /// Current geometry of the panel inside the surface.
     pub fn panel_geom(&mut self) -> PanelGeom {
         let (left, total) = self.layout();
-        let slide = (1.0 - self.reveal).max(0.0).powf(1.6) * (PANEL_H + BOTTOM_GAP + 30.0);
-        let bottom = self.h - BOTTOM_GAP + slide;
+        let panel_h = self.panel_h();
+        let bottom_gap = self.bottom_gap();
+        let slide = (1.0 - self.reveal).max(0.0).powf(1.6) * (panel_h + bottom_gap + 30.0);
+        let bottom = self.h - bottom_gap + slide;
         PanelGeom {
             left,
-            top: bottom - PANEL_H,
+            top: bottom - panel_h,
             width: total,
-            height: PANEL_H,
+            height: panel_h,
         }
     }
 
     /// Resting position of the panel's top edge (not slid down).
     pub fn rest_top(&self) -> f32 {
-        self.h - BOTTOM_GAP - PANEL_H
+        self.h - self.bottom_gap() - self.panel_h()
     }
 
     /// Advances the animation by `dt` seconds. `capturing`: a backdrop capture is in flight.
@@ -376,13 +552,14 @@ impl Layout {
             _ => None,
         };
         let ks = 1.0 - (-dt * K_SCALE).exp();
+        let zr = self.zoom_range();
         for (i, s) in self.slots.iter_mut().enumerate() {
             if !s.interactive() {
                 continue;
             }
             let mut ts = 1.0;
             if let Some(u) = u {
-                let d = (u - rest[i]).abs() / ZOOM_RANGE;
+                let d = (u - rest[i]).abs() / zr;
                 if d < 1.0 {
                     ts = 1.0 + (zoom - 1.0) * 0.5 * (1.0 + (std::f32::consts::PI * d).cos());
                 }
@@ -402,7 +579,7 @@ impl Layout {
         };
         let mut tl = 0.0;
         if let Some(i) = hov {
-            if self.slots[i].kind == Kind::App {
+            if matches!(self.slots[i].kind, Kind::App | Kind::AppMenu) {
                 self.label_slot = Some(i);
                 tl = 1.0;
             }
@@ -416,7 +593,7 @@ impl Layout {
         }
 
         // strength of the pointer light on the glass
-        let th = if zoom_on { 1.0 } else { 0.0 };
+        let th = if zoom_on && self.hover_glow { 1.0 } else { 0.0 };
         if (th - self.hover).abs() > 0.004 {
             self.hover += (th - self.hover) * kl;
             busy = true;
@@ -452,8 +629,12 @@ impl Layout {
     pub fn input_rects(&mut self) -> Vec<(i32, i32, i32, i32)> {
         let h = self.h;
         let (left, total) = self.layout();
-        let hot_w = self.rest_total() + HOT_PAD;
-        let hot_x = self.w / 2.0 - hot_w / 2.0;
+        let (hot_x, hot_w) = if self.is_taskbar() {
+            (0.0, self.w.ceil())
+        } else {
+            let hw = self.rest_total() + HOT_PAD;
+            ((self.w / 2.0 - hw / 2.0).max(0.0), hw.min(self.w))
+        };
         let hot = (hot_x as i32, (h - HOT_H) as i32, hot_w as i32, HOT_H as i32);
         if self.reveal < 0.02 {
             return vec![hot];
@@ -466,15 +647,19 @@ impl Layout {
             .slots
             .iter()
             .filter(|s| s.interactive())
-            .map(|s| s.w - if s.kind == Kind::App { ICON } else { ADD_BASE })
+            .map(|s| s.w - s.base)
             .fold(0.0f32, f32::max);
         let y0 = (top - lift - 6.0).max(0.0).min(h - HOT_H);
-        let panel = (
-            (left - 6.0) as i32,
-            y0 as i32,
-            (total + 12.0).ceil() as i32,
-            (h - y0).ceil() as i32,
-        );
+        let panel = if self.is_taskbar() {
+            (0, y0 as i32, self.w.ceil() as i32, (h - y0).ceil() as i32)
+        } else {
+            (
+                (left - 6.0) as i32,
+                y0 as i32,
+                (total + 12.0).ceil() as i32,
+                (h - y0).ceil() as i32,
+            )
+        };
         vec![panel, hot]
     }
 
@@ -510,10 +695,11 @@ impl Layout {
         };
         // The icon may be magnified when the drag starts: keep the same relative grab point.
         let frac = ((pointer_x - s.x) / s.w.max(1.0)).clamp(0.0, 1.0);
+        let icon = self.icon_size();
         self.drag = Some(DragState {
             key: key.to_string(),
             x: s.x,
-            grab_dx: frac * ICON,
+            grab_dx: frac * icon,
             origin: self.draggable_keys(),
         });
         true
@@ -531,13 +717,13 @@ impl Layout {
             self.drag = Some(d);
             return false;
         };
-        // Resting cells: every draggable slot is an icon of width ICON, so cell k starts at
-        // left0 + k * (ICON + GAP). The cells are the same whatever the current order.
+        let icon = self.icon_size();
+        let gap = self.gap();
         // Resting layout, so the cells do not depend on how magnified the icons still are.
-        let left0 = self.rest_centers()[idxs[0]] - ICON / 2.0;
-        let pitch = ICON + GAP;
+        let left0 = self.rest_centers()[idxs[0]] - icon / 2.0;
+        let pitch = icon + gap;
         d.x = (pointer_x - d.grab_dx).clamp(left0, left0 + (n as f32 - 1.0) * pitch);
-        let centre = d.x + ICON / 2.0;
+        let centre = d.x + icon / 2.0;
         let target = (((centre - left0) / pitch).floor().max(0.0) as usize).min(n - 1);
         let moved = target != cur;
         if moved {
@@ -1004,5 +1190,75 @@ mod tests {
         settle(&mut l, now, 240);
         let peak = l.slots.iter().map(|s| s.s).fold(0.0f32, f32::max);
         assert!(peak > 1.35 && peak <= 1.401, "peak {peak} follows the configured zoom");
+    }
+
+    #[test]
+    fn taskbar_spans_full_monitor_and_avoids_status_tray_overlap() {
+        let mut l = Layout::new();
+        l.style = DockStyle::Taskbar;
+        l.max_w = 1920.0;
+        l.status_reserve = 180.0;
+        l.slots = (0..6)
+            .map(|i| slot(Kind::App, &format!("app{i}"), TASKBAR_ICON))
+            .collect();
+        l.resize_for_slots();
+
+        assert_eq!(l.w, 1920.0);
+        assert_eq!(l.panel_h(), TASKBAR_PANEL_H);
+        assert_eq!(l.bottom_gap(), 0.0);
+        assert_eq!(l.panel_radius(), 0.0);
+        let pg = l.panel_geom();
+        assert_eq!(pg.left, 0.0);
+        assert_eq!(pg.width, 1920.0);
+
+        let rest = l.rest_centers();
+        let mid = (rest.first().unwrap() + rest.last().unwrap()) * 0.5;
+        assert!((mid - 960.0).abs() < 1.0, "slots stay centered like Windows 11");
+
+        // On a narrow monitor with a wide status tray, slots shift left to avoid colliding.
+        l.max_w = 420.0;
+        l.resize_for_slots();
+        let (_, _) = l.layout();
+        let last = l.slots.last().unwrap();
+        let status_left = l.w - l.pad_x() - l.status_reserve;
+        assert!(
+            last.x + last.w <= status_left + 0.01,
+            "last slot {}..{} overlaps status tray at {status_left}",
+            last.x,
+            last.x + last.w
+        );
+    }
+
+    #[test]
+    fn floating_dock_expands_for_status_reserve_and_app_menu_drag() {
+        let mut l = typical_layout();
+        let base_w = l.rest_total();
+        l.status_reserve = 120.0;
+        assert!(
+            (l.rest_total() - (base_w + GAP + SEP_W + GAP + 120.0)).abs() < 0.01,
+            "floating dock reserves separator and status tray width"
+        );
+        l.slots.insert(0, slot(Kind::AppMenu, "appmenu", APP_MENU_BASE));
+        l.slots.insert(1, slot(Kind::Sep, "sep0", SEP_W));
+        l.resize_for_slots();
+        l.layout();
+        let first_app = l.slots.iter().find(|s| s.key == "app0").unwrap().clone();
+        assert!(l.begin_drag("app0", first_app.x + ICON / 2.0));
+        assert!(l.drag_to(first_app.x + 20.0 * (ICON + GAP)));
+        assert_eq!(l.slots[0].kind, Kind::AppMenu);
+        assert_eq!(l.slots[1].kind, Kind::Sep);
+        assert_eq!(l.draggable_keys().last().map(String::as_str), Some("app0"));
+    }
+
+    #[test]
+    fn hover_glow_disabled_keeps_hover_at_zero() {
+        let mut l = typical_layout();
+        l.hover_glow = false;
+        let now = Instant::now();
+        let rest = l.rest_centers();
+        l.pointer = Some((rest[2], l.h - BOTTOM_GAP - PAD_BOTTOM - 8.0));
+        settle(&mut l, now, 240);
+        assert!(l.reveal > 0.99);
+        assert_eq!(l.hover, 0.0);
     }
 }

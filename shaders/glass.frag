@@ -22,6 +22,8 @@
 //                  2.0 = standalone frosted glass (no compositor blur and no snapshot).
 //   u_accent_a/b   outline colours (system accent: desktop active border / accent, 45deg)
 //   u_accent_amt   0 = the usual white edge light, 1 = the edge ring takes the accent colours
+//   u_opacity      0..1 background glass opacity
+//   u_border       0..1 outline/rim/shadow strength (0 = borderless clean bar)
 precision highp float;
 precision highp sampler2D;
 
@@ -38,6 +40,8 @@ uniform float u_live;
 uniform vec3  u_accent_a;
 uniform vec3  u_accent_b;
 uniform float u_accent_amt;
+uniform float u_opacity;
+uniform float u_border;
 
 in vec2 v_px;
 out vec4 o_color;
@@ -92,6 +96,10 @@ void main() {
     float lum = u_lum;
     float bright = smoothstep(0.45, 0.92, lum);
     float dark = 1.0 - smoothstep(0.04, 0.42, lum);
+    float isBar = 1.0 - step(1.0 * S, r);
+    float op = clamp(u_opacity, 0.0, 1.0);
+    float vis = smoothstep(0.0, 0.14, op);
+    float border = clamp(u_border, 0.0, 1.0);
 
     // ---- outside: shadow + hairline ---------------------------------------
     float a_out = 0.0;
@@ -104,6 +112,7 @@ void main() {
         if (u_live > 0.5 && u_live < 1.5) {
             a_out = min(a_out, LIVE_SHADOW_MAX);
         }
+        a_out *= vis * mix(1.0, 0.45, isBar) * border;
     }
     if (cov <= 0.0) {
         float n = fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))) - 0.5;
@@ -112,7 +121,7 @@ void main() {
     }
 
     // ---- lens: height-field style refraction -----------------------------
-    float bw = BEVEL * S;
+    float bw = mix(BEVEL * S, min(10.0 * S, min(hb.x, hb.y)), isBar);
     float t = max(-d, 0.0);                    // depth inside, device px
     float x = sat1(t / bw);                    // 0 at rim .. 1 at end of bevel
     float omx = 1.0 - x;
@@ -189,12 +198,12 @@ void main() {
     vec3 rimCol = mix(vec3(1.0), spill, 0.30);
     // inner shadow just inside the highlight (thickness) + gentle edge darkening
     float isd = exp(-sq((t - 4.8 * S) / (2.6 * S)));
-    col *= 1.0 - (0.09 + 0.10 * bright) * isd * (0.55 + 0.45 * key);
-    col *= 1.0 - 0.11 * pow(omx, 1.8) * (0.45 + 0.55 * cnt);
+    col *= 1.0 - (0.09 + 0.10 * bright) * isd * (0.55 + 0.45 * key) * border;
+    col *= 1.0 - 0.11 * pow(omx, 1.8) * (0.45 + 0.55 * cnt) * border;
     // fresnel: bevel brightens towards grazing angles, tinted by spill
     float fres = pow(omx, 3.0);
-    col = mix(col, rimCol, 0.10 * fres * hiScale);
-    col = 1.0 - (1.0 - col) * (1.0 - clamp(hi, 0.0, 1.0) * rimCol);
+    col = mix(col, rimCol, 0.10 * fres * hiScale * border);
+    col = 1.0 - (1.0 - col) * (1.0 - clamp(hi * border, 0.0, 1.0) * rimCol);
 
     // diagonal gloss streaks across the top half
     vec2 w = pc / S;
@@ -215,7 +224,7 @@ void main() {
         accCol = mix(u_accent_a, u_accent_b, gs) * mix(1.0, 0.80, bright);
         float lit = 0.62 + 0.38 * max(key, 0.6 * cnt);
         accA = clamp(ln * 0.80 * lit + exp(-t / (2.4 * S)) * 0.10 + exp(-t / (7.0 * S)) * 0.035, 0.0, 1.0)
-             * u_accent_amt;
+             * u_accent_amt * border;
     }
 
     // grain / dither
@@ -224,18 +233,19 @@ void main() {
     if (u_live > 0.5) {
         bool standalone = u_live >= 1.5;
         // ---- live glass (1.0) or standalone frosted glass (2.0) ----
-        vec3 veil = mix(vec3(0.15, 0.15, 0.20), vec3(0.97, 0.98, 1.0), bright);
+        vec3 veil = mix(vec3(0.11, 0.12, 0.17), vec3(0.96, 0.97, 1.0), bright);
         float A = standalone
-            ? mix(FROST_VEIL_DARK, FROST_VEIL_BRIGHT, bright)
-            : mix(LIVE_VEIL_DARK, LIVE_VEIL_BRIGHT, bright);
+            ? clamp(op + 0.04 * bright * op * (1.0 - op), 0.0, 1.0)
+            : mix(op * 0.58, op, op);
         vec3 pm = veil * A;                                        // premultiplied veil
         // thickness: inner shadow under the rim highlight and darker ends, as in snapshot mode
-        float shade = (0.09 + 0.10 * bright) * isd * (0.55 + 0.45 * key)
-                    + 0.11 * pow(omx, 1.8) * (0.45 + 0.55 * cnt);
+        float shade = ((0.09 + 0.10 * bright) * isd * (0.55 + 0.45 * key)
+                     + 0.11 * pow(omx, 1.8) * (0.45 + 0.55 * cnt)) * vis * border;
         pm *= 1.0 - shade;
         A += shade * 0.6 * (1.0 - A);
         // light layer (rim, glints, hover spot, fresnel, gloss) composited OVER the veil
         float Lt = clamp(hi + 0.10 * fres * hiScale + gloss * (1.0 - 0.6 * bright) * 1.4, 0.0, 1.0);
+        Lt *= vis * mix(1.0, 0.60, isBar) * border;
         Lt *= 1.0 - 0.55 * ln * u_accent_amt;   // the accent ring replaces part of the white rim
         vec3 lightCol = mix(vec3(1.0), vec3(0.93, 0.95, 1.0), 0.5);
         vec4 live = vec4(lightCol * Lt + pm * (1.0 - Lt), Lt + A * (1.0 - Lt));
@@ -245,9 +255,13 @@ void main() {
         return;
     }
 
+    vec3 tintCol = mix(vec3(0.08, 0.09, 0.13), vec3(0.96, 0.97, 1.0), bright);
+    float tintAmt = smoothstep(0.35, 1.0, op) * 0.92;
+    col = mix(col, tintCol, tintAmt);
     col = mix(col, accCol, accA);
     col += n * (1.6 / 255.0);
 
-    vec4 glass = vec4(clamp(col, 0.0, 1.0), 1.0);
+    float glassA = smoothstep(0.0, 0.30, op);
+    vec4 glass = vec4(clamp(col, 0.0, 1.0) * glassA, glassA);
     o_color = glass * cov + vec4(0.0, 0.0, 0.0, a_out) * (1.0 - cov);
 }

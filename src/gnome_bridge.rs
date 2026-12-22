@@ -147,6 +147,10 @@ impl GnomeBridge {
         };
         self.stream.write_all(cmd.as_bytes()).is_ok()
     }
+
+    pub fn open_apps(&mut self) -> bool {
+        self.stream.write_all(b"{\"cmd\":\"apps\"}\n").is_ok()
+    }
 }
 
 #[cfg(test)]

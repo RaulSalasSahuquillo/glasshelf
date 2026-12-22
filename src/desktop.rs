@@ -561,6 +561,123 @@ pub fn detect_accent(hypr_text: Option<&str>) -> Option<Gradient> {
     None
 }
 
+fn program_in_path(prog: &str) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    let is_exec = |p: &std::path::Path| {
+        fs::metadata(p)
+            .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+            .unwrap_or(false)
+    };
+    if prog.contains('/') {
+        return is_exec(std::path::Path::new(prog));
+    }
+    let Some(path) = std::env::var_os("PATH") else {
+        return false;
+    };
+    std::env::split_paths(&path).any(|d| is_exec(&d.join(prog)))
+}
+
+fn try_spawn_launcher(cmd: &[&str]) -> bool {
+    let Some(prog) = cmd.first() else {
+        return false;
+    };
+    if !program_in_path(prog) {
+        return false;
+    }
+    let owned: Vec<String> = cmd.iter().map(|s| (*s).to_string()).collect();
+    crate::model::spawn_detached(&owned).is_ok()
+}
+
+/// Opens the user's application menu / launcher according to `GLASSDOCK_APP_MENU_CMD`, the active
+/// desktop environment, or the first installed standalone launcher. Returns `false` if none was
+/// available so the caller can fall back to `pick_app`.
+pub fn open_app_menu(de: DesktopEnv) -> bool {
+    if let Ok(raw) = std::env::var("GLASSDOCK_APP_MENU_CMD") {
+        let args = crate::model::split_exec(raw.trim());
+        if !args.is_empty() && crate::model::spawn_detached(&args).is_ok() {
+            return true;
+        }
+    }
+
+    match de {
+        DesktopEnv::Kde => {
+            if try_spawn_launcher(&[
+                "gdbus",
+                "call",
+                "--session",
+                "--dest",
+                "org.kde.plasmashell",
+                "--object-path",
+                "/PlasmaShell",
+                "--method",
+                "org.kde.PlasmaShell.activateLauncherMenu",
+            ]) {
+                return true;
+            }
+        }
+        DesktopEnv::Xfce => {
+            for cmd in [
+                &["xfce4-popup-whiskermenu"][..],
+                &["xfce4-popup-applicationsmenu"][..],
+                &["xfce4-appfinder"][..],
+            ] {
+                if try_spawn_launcher(cmd) {
+                    return true;
+                }
+            }
+        }
+        DesktopEnv::Cinnamon => {
+            if try_spawn_launcher(&[
+                "gdbus",
+                "call",
+                "--session",
+                "--dest",
+                "org.Cinnamon",
+                "--object-path",
+                "/org/Cinnamon",
+                "--method",
+                "org.Cinnamon.ShowOverview",
+            ]) {
+                return true;
+            }
+        }
+        DesktopEnv::Gnome
+            if try_spawn_launcher(&[
+                "gdbus",
+                "call",
+                "--session",
+                "--dest",
+                "org.gnome.Shell",
+                "--object-path",
+                "/org/gnome/Shell",
+                "--method",
+                "org.freedesktop.DBus.Properties.Set",
+                "org.gnome.Shell",
+                "OverviewActive",
+                "<true>",
+            ]) =>
+        {
+            return true;
+        }
+        _ => {}
+    }
+
+    for cmd in [
+        &["rofi", "-show", "drun", "-show-icons"][..],
+        &["wofi", "--show", "drun"][..],
+        &["fuzzel"][..],
+        &["walker"][..],
+        &["nwg-drawer"][..],
+        &["xfce4-appfinder"][..],
+        &["ulauncher-toggle"][..],
+    ] {
+        if try_spawn_launcher(cmd) {
+            return true;
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -34,8 +34,15 @@ One small Rust binary. No GTK, no Qt, no toolkit: it draws itself with OpenGL ES
   new order is saved when you drop it.
 - **Recommended apps**, like the macOS Dock: a short section after the divider with the apps you
   used recently or often that are closed and not pinned. One click launches them.
-- **Settings app.** A native-feeling liquid-glass window (`glassdock settings`, also listed in your
-  app launcher) with a toggle for the recommended apps, the magnification and its zoom level.
+- **Floating dock or compact taskbar.** Switch between the classic floating rounded capsule and a
+  compact edge-to-edge Windows 11-style bar (`40 px` tall) with centered icons, optional
+  borderless look (`taskbar_outline: false`), adjustable background opacity (`0%`–`100%`), and an
+  optional cursor glow toggle (`hover_glow`).
+- **App menu button & system status widgets.** Optionally enable an application launcher button
+  (native DE menus, GNOME bridge, or `rofi`/`wofi`/`fuzzel`/`walker`) plus zero-subprocess clock/date,
+  battery, and Wi-Fi/network indicators with hover tooltips.
+- **Settings app.** A native-feeling two-tab liquid-glass window (`glassdock settings`, also listed
+  in your app launcher) with *Appearance* and *Bar & widgets* tabs in English and Spanish.
 - **Real window awareness.** Running apps get an indicator, clicking focuses or launches, the
   right-click menu offers new window, desktop actions, minimize, close, reorder and pin or unpin.
 - **Light on resources.** Roughly 0.2 ms of CPU per animated frame and about 80 MB resident for three
@@ -133,29 +140,43 @@ sudo zypper install libEGL1 libwayland-egl1 libX11-6 zenity
 
 ## Install
 
+### Option A: Precompiled release (recommended, no Rust required)
+
+Download `glassdock-1.0.0-linux-x86_64.tar.gz` (and `.sha256` to verify) from the
+[GitHub Releases](https://github.com/RaulSalasSahuquillo/glassdock/releases/latest) page:
+
+```bash
+tar -xzf glassdock-1.0.0-linux-x86_64.tar.gz
+cd glassdock-1.0.0-linux-x86_64
+./install.sh --autostart
+```
+
+### Option B: Build from source
+
 ```bash
 git clone https://github.com/RaulSalasSahuquillo/glassdock.git
 cd glassdock
 ./scripts/install.sh --autostart
 ```
 
-`./scripts/install.sh` starts with a language selection screen (**English** or **Español**) before installing, runs the setup in the chosen language, builds a release binary and installs into `~/.local` (`~/.local/bin`, `~/.local/share/applications`, icons) with GlassDock configured for that language. With `--autostart` it adds an XDG autostart entry (`~/.config/autostart/glassdock.desktop`) on GNOME, KDE Plasma, Cinnamon, MATE, XFCE, etc., or `exec-once = glassdock-launch` in `hyprland.conf` when running on Hyprland.
+The installer starts with a language selection screen (**English** or **Español**) before installing, runs the setup in the chosen language, and installs into `~/.local` (`~/.local/bin`, `~/.local/share/applications`, icons) with GlassDock configured for that language. With `--autostart` it adds an XDG autostart entry (`~/.config/autostart/glassdock.desktop`) on GNOME, KDE Plasma, Cinnamon, MATE, XFCE, etc., or `exec-once = glassdock-launch` in `hyprland.conf` when running on Hyprland.
 
 On **GNOME Wayland**, pass `--gnome-extension` as well if you want native Wayland windows tracked in the dock (GNOME Shell does not implement `wlr-foreign-toplevel`):
 
 ```bash
-./scripts/install.sh --autostart --gnome-extension
+./install.sh --autostart --gnome-extension          # from release archive
+# or: ./scripts/install.sh --autostart --gnome-extension   (from source)
 gnome-extensions enable glassdock-bridge@glassdock.local
 ```
 
-Start it immediately from inside your session:
+Start or restart it immediately from inside your session:
 
 ```bash
-glassdock-launch &
+glassdock-launch --restart &
 ```
 
-Other installer options: `--lang en|es` (skip the language screen), `--prefix /usr/local`, `--no-build`, `--hypr-conf <file>`. To change language after installing: `glassdock set-lang en|es|auto`. To remove everything:
-`./scripts/uninstall.sh` (add `--purge` to also delete your settings, pinned apps and usage history).
+Other installer options: `--lang en|es` (skip the language screen), `--prefix /usr/local`, `--no-build` (source repo), `--hypr-conf <file>`. To change language after installing: `glassdock set-lang en|es|auto`. To remove everything:
+`./scripts/uninstall.sh` (or `./uninstall.sh` inside the release archive; add `--purge` to also delete your settings, pinned apps and usage history).
 
 ### Try it without installing
 
@@ -173,8 +194,9 @@ GLASSDOCK_BIN=target/release/glassdock scripts/glassdock-launch
 | Drag a pinned icon | Reorder the dock. Drop it where you want it; the order is saved. |
 | Right-click an icon | Menu: new window, desktop actions, minimize or close (one or all windows), move left or right, pin or unpin, dock settings. |
 | Right-click a recommended icon | Keep it in the dock, or remove it from the recommendations. |
+| Click the app menu icon *(optional)* | Open your application launcher (or configured `GLASSDOCK_APP_MENU_CMD`). |
 | Click `+` | Pick an installed app to pin (uses `rofi`, `fuzzel`, `wofi`, `zenity`, `kdialog`, or `dmenu`). |
-| Right-click `+` | Open the dock settings. |
+| Right-click `+`, the bar background, or status tray | Open the dock settings. |
 
 Pinned apps are stored in `~/.config/glassdock/pinned.json`. The first run seeds a generic set of
 apps that are actually installed on your system; edit the file or use the menu to change it.
@@ -195,24 +217,32 @@ its right-click menu, or clear the history in the settings window.
 
 ### Settings
 
-Right-click the `+` button (or any icon) and choose **Dock settings...**, run `glassdock settings`, or
-open "GlassDock Settings" from your launcher. Changes apply immediately.
+Right-click the `+` button, the taskbar background, or any icon and choose **Dock settings...**, run `glassdock settings`, or
+open "GlassDock Settings" from your launcher. The window is organized into two tabs (**Appearance** and **Bar & widgets**) and changes apply immediately.
 
 <p align="center"><img src="docs/images/settings.png" alt="The GlassDock settings window: magnification, zoom level and the recommended apps options" width="460"></p>
 
-| Setting | Default | |
-| --- | --- | --- |
-| Position on screen | bottom | Bottom, top, left or right edge (`"position"` in `settings.json`). Icons run vertically on the sides and grow away from the edge. |
-| Hide automatically | on | The dock slides in at its screen edge. Off: it stays visible and windows make room for it. |
-| Live glass | on | Uses live compositor blur where supported (Hyprland with the `glassdock-live` layer rule from [`config/hyprland.conf.example`](config/hyprland.conf.example), or KDE Plasma KWin blur natively on Wayland and X11) or standalone frosted glass elsewhere, so moving content stays clean behind the dock. Off: lensed refraction of a backdrop snapshot (`wlr-screencopy` on wlroots/Hyprland or X11 capture) taken when the dock appears. |
-| Outline follows system colour | off | The glass edge takes your desktop's accent colour automatically (Hyprland `general:col.active_border`, XDG Desktop Portal, KDE `kdeglobals`, GNOME 47+ `gsettings`, or GTK CSS), or falls back to the accent picker. Re-read on reveal, config changes and `glassdockctl color`; fades in 250 ms. Also `"outline_system": true` in `settings.json`. |
-| Magnification | on | Icons grow under the pointer. |
-| Zoom level | 1.78x | Peak size of the magnification (1.25x to 5x). |
-| Window previews | on | Hovering an open app shows live window thumbnails on Hyprland (`hyprland-toplevel-export-v1`) and composited X11 (`XComposite`), or interactive window cards (icon, title, focus, close) on other desktops (`"window_preview"` in `settings.json`). |
-| Show recommended apps | on | The section described above. |
-| Number of recommended apps | 3 | 1 to 5. |
-| Compositor blur behind the dock | off | Real compositor blur behind the dock capsule (`"blur_dock"`). Automatically enables KWin blur on KDE Plasma (Wayland & X11) and manages `dock-effects.conf` on Hyprland (see *Compositor effects* below). |
-| Blur in the overview (overview3d) | off | Hyprland's blur under the optional `overview3d` overlay (`"blur_overview"`). See below. |
+| Setting | Default | Tab | |
+| --- | --- | --- | --- |
+| Dock style | Floating dock | Appearance | Choose between the floating capsule (`"dock"`) and a compact edge-to-edge Windows 11-style bar (`"taskbar"`, 40 px tall) (`"dock_style"`). |
+| Compact bar outline | on | Appearance | Show or hide the border, rim light, shadow, and accent ring around the compact bar (`"taskbar_outline"`). |
+| Position on screen | bottom | Appearance | Bottom, top, left or right edge (`"position"`). Icons run vertically on the sides and grow away from the edge. |
+| Background opacity | 55% | Appearance | Control glass background opacity from `0%` (transparent) to `100%` (solid) (`"bg_opacity"`). |
+| Hide automatically | on | Appearance | The dock slides in at its screen edge. Off: it stays visible and windows make room for it. |
+| Live glass | on | Appearance | Uses live compositor blur where supported (Hyprland with the `glassdock-live` layer rule from [`config/hyprland.conf.example`](config/hyprland.conf.example), or KDE Plasma KWin blur natively on Wayland and X11) or standalone frosted glass elsewhere, so moving content stays clean behind the dock. Off: lensed refraction of a backdrop snapshot (`wlr-screencopy` on wlroots/Hyprland or X11 capture) taken when the dock appears. |
+| Outline follows system colour | off | Appearance | The glass edge takes your desktop's accent colour automatically (Hyprland `general:col.active_border`, XDG Desktop Portal, KDE `kdeglobals`, GNOME 47+ `gsettings`, or GTK CSS), or falls back to the accent picker. Re-read on reveal, config changes and `glassdockctl color`; fades in 250 ms (`"outline_system"`). |
+| Magnification | on | Appearance | Icons grow under the pointer (`"magnification"`). |
+| Zoom level | 1.78x | Appearance | Peak size of the magnification (1.25x to 5x) (`"zoom"`). |
+| Window previews | on | Appearance | Hovering an open app shows live window thumbnails on Hyprland (`hyprland-toplevel-export-v1`) and composited X11 (`XComposite`), or interactive window cards (icon, title, focus, close) on other desktops (`"window_preview"`). |
+| Cursor glow | on | Appearance | Soft light/glow on the glass that follows the pointer over the dock (`"hover_glow"`). |
+| App menu button | off | Bar & widgets | Show an icon that opens your application menu/launcher (`"show_app_menu"`). |
+| Clock & date | off | Bar & widgets | Show the current local time and date in the status tray (`"show_clock"`). |
+| Battery level | off | Bar & widgets | Show battery percentage and charging indicator (`"show_battery"`). |
+| Wi-Fi & network | off | Bar & widgets | Show wireless signal strength bars, wired Ethernet status, or disconnected indicator (`"show_wifi"`). |
+| Show recommended apps | on | Bar & widgets | The section described above (`"recommended"`). |
+| Number of recommended apps | 3 | Bar & widgets | 1 to 5 (`"recommended_count"`). |
+| Compositor blur behind the dock | off | Bar & widgets | Real compositor blur behind the dock (`"blur_dock"`). Automatically enables KWin blur on KDE Plasma (Wayland & X11) and manages `dock-effects.conf` on Hyprland (see *Compositor effects* below). |
+| Blur in the overview (overview3d) | off | Bar & widgets | Hyprland's blur under the optional `overview3d` overlay (`"blur_overview"`). See below. |
 
 **Outline colour, how it works.** With the option on, the dock detects your desktop's accent colour
 at start, when the option changes, each time the dock is revealed, and on `glassdockctl color`:
@@ -286,6 +316,7 @@ low-level options are environment variables (export them in your `~/.profile`, y
 | `GLASSDOCK_NAMESPACE` | `glassdock` | Layer-shell namespace, for compositor rules. |
 | `GLASSDOCK_SOCKET` | `$XDG_RUNTIME_DIR/glassdock.sock` | Control socket (`glassdockctl`, the settings window). |
 | `GLASSDOCK_LANG` | from your locale | `en` or `es`, language of the dock's own menus. |
+| `GLASSDOCK_APP_MENU_CMD` | auto-detected launcher | Custom command launched when clicking the optional app menu button. |
 | `GLASSDOCK_DEBUG` | unset | Log input and capture events to stderr (or `journalctl -t glassdock`). |
 | `GLASSDOCK_BIN` | next to the launcher, then `$PATH` | Binary used by `glassdock-launch`. |
 
@@ -325,7 +356,7 @@ Being honest about what this is:
 
 - [ ] Drop an app or window on the dock to pin it, and drag an icon out to unpin
 - [ ] Keyboard navigation and a toggle keybind
-- [ ] Optional vertical (left and right) placement
+- [x] Optional vertical (left and right) placement
 - [ ] A TOML config file for sizes, zoom and delays
 - [ ] Packaging: AUR, `.deb`, Nix flake
 

@@ -17,6 +17,7 @@ mod preview;
 mod raster;
 mod settings;
 mod settings_x11;
+mod sysinfo;
 mod usage;
 mod wayland_dock;
 mod wm;

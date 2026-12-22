@@ -11,9 +11,40 @@ use std::time::SystemTime;
 pub const ZOOM_MIN: f32 = 1.25;
 pub const ZOOM_MAX: f32 = 5.0;
 pub const ZOOM_DEFAULT: f32 = 1.78;
+pub const BG_OPACITY_MIN: f32 = 0.0;
+pub const BG_OPACITY_MAX: f32 = 1.0;
+pub const BG_OPACITY_DEFAULT: f32 = 0.55;
 pub const RECOMMENDED_MIN: u32 = 1;
 pub const RECOMMENDED_MAX: u32 = 5;
 pub const RECOMMENDED_DEFAULT: u32 = 3;
+
+/// Visual layout style of the dock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DockStyle {
+    #[default]
+    Dock,
+    Taskbar,
+}
+
+impl DockStyle {
+    pub const ALL: [DockStyle; 2] = [DockStyle::Dock, DockStyle::Taskbar];
+
+    /// The value stored in `settings.json`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DockStyle::Dock => "dock",
+            DockStyle::Taskbar => "taskbar",
+        }
+    }
+
+    /// Parses the stored value (case-insensitive); anything else is `None`.
+    pub fn parse(s: &str) -> Option<DockStyle> {
+        DockStyle::ALL
+            .into_iter()
+            .find(|st| st.as_str().eq_ignore_ascii_case(s.trim()))
+    }
+}
 
 /// The screen edge the dock sits on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize)]
@@ -56,6 +87,22 @@ impl Position {
 pub struct Settings {
     /// Screen edge the dock sits on: `bottom` (default), `top`, `left` or `right`.
     pub position: Position,
+    /// Visual style: `dock` (floating rounded capsule) or `taskbar` (compact edge-to-edge bar).
+    pub dock_style: DockStyle,
+    /// Show the glass outline/border when `dock_style` is `taskbar`.
+    pub taskbar_outline: bool,
+    /// Show the soft cursor-following light/glow on the glass when hovering over the dock.
+    pub hover_glow: bool,
+    /// Background glass opacity (`BG_OPACITY_MIN..=BG_OPACITY_MAX`).
+    pub bg_opacity: f32,
+    /// Show an application menu launcher button inside the bar.
+    pub show_app_menu: bool,
+    /// Show the current time and date in the bar.
+    pub show_clock: bool,
+    /// Show battery percentage and charging status in the bar.
+    pub show_battery: bool,
+    /// Show Wi-Fi signal strength or wired network status in the bar.
+    pub show_wifi: bool,
     /// The dock hides and slides in when the pointer touches its screen edge. When off, it stays
     /// visible and reserves its space on the screen (windows are not placed under it).
     pub auto_hide: bool,
@@ -102,6 +149,14 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             position: Position::Bottom,
+            dock_style: DockStyle::Dock,
+            taskbar_outline: true,
+            hover_glow: true,
+            bg_opacity: BG_OPACITY_DEFAULT,
+            show_app_menu: false,
+            show_clock: false,
+            show_battery: false,
+            show_wifi: false,
             auto_hide: true,
             live_glass: true,
             magnification: true,
@@ -126,8 +181,17 @@ impl Settings {
         config_dir().join("settings.json")
     }
 
+    /// Returns true when at least one system status widget (clock, battery, Wi-Fi) is enabled.
+    pub fn any_status_widget(&self) -> bool {
+        self.show_clock || self.show_battery || self.show_wifi
+    }
+
     /// Forces every value into its valid range (NaN and infinities fall back to the default).
     pub fn clamp(&mut self) {
+        if !self.bg_opacity.is_finite() {
+            self.bg_opacity = BG_OPACITY_DEFAULT;
+        }
+        self.bg_opacity = self.bg_opacity.clamp(BG_OPACITY_MIN, BG_OPACITY_MAX);
         if !self.zoom.is_finite() {
             self.zoom = ZOOM_DEFAULT;
         }
@@ -151,6 +215,30 @@ impl Settings {
         if let Some(o) = value.as_ref().and_then(|v| v.as_object()) {
             if let Some(p) = o.get("position").and_then(|v| v.as_str()).and_then(Position::parse) {
                 s.position = p;
+            }
+            if let Some(st) = o.get("dock_style").and_then(|v| v.as_str()).and_then(DockStyle::parse) {
+                s.dock_style = st;
+            }
+            if let Some(b) = o.get("taskbar_outline").and_then(|v| v.as_bool()) {
+                s.taskbar_outline = b;
+            }
+            if let Some(b) = o.get("hover_glow").and_then(|v| v.as_bool()) {
+                s.hover_glow = b;
+            }
+            if let Some(op) = o.get("bg_opacity").and_then(|v| v.as_f64()) {
+                s.bg_opacity = op as f32;
+            }
+            if let Some(b) = o.get("show_app_menu").and_then(|v| v.as_bool()) {
+                s.show_app_menu = b;
+            }
+            if let Some(b) = o.get("show_clock").and_then(|v| v.as_bool()) {
+                s.show_clock = b;
+            }
+            if let Some(b) = o.get("show_battery").and_then(|v| v.as_bool()) {
+                s.show_battery = b;
+            }
+            if let Some(b) = o.get("show_wifi").and_then(|v| v.as_bool()) {
+                s.show_wifi = b;
             }
             if let Some(b) = o.get("auto_hide").and_then(|v| v.as_bool()) {
                 s.auto_hide = b;
@@ -420,6 +508,14 @@ mod tests {
         let p = d.join("sub").join("s.json");
         let s = Settings {
             position: Position::Right,
+            dock_style: DockStyle::Taskbar,
+            taskbar_outline: false,
+            hover_glow: false,
+            bg_opacity: 0.72,
+            show_app_menu: true,
+            show_clock: true,
+            show_battery: true,
+            show_wifi: true,
             auto_hide: false,
             live_glass: false,
             magnification: false,
@@ -435,6 +531,63 @@ mod tests {
         s.save_to(&p).unwrap();
         assert_eq!(Settings::load_from(&p), s);
         assert!(!p.with_extension("json.tmp").exists());
+    }
+
+    #[test]
+    fn dock_style_opacity_and_widgets_parse_and_clamp() {
+        let d = tmp("widgets");
+        let def = Settings::default();
+        assert_eq!(def.dock_style, DockStyle::Dock);
+        assert!(def.taskbar_outline);
+        assert!(def.hover_glow);
+        assert_eq!(def.bg_opacity, BG_OPACITY_DEFAULT);
+        assert!(!def.show_app_menu);
+        assert!(!def.any_status_widget());
+
+        std::fs::write(
+            d.join("a.json"),
+            r#"{ "dock_style": "Taskbar", "taskbar_outline": false, "hover_glow": false, "bg_opacity": 1.8, "show_app_menu": true, "show_clock": true, "show_battery": "yes", "show_wifi": true }"#,
+        )
+        .unwrap();
+        let s = Settings::load_from(&d.join("a.json"));
+        assert_eq!(s.dock_style, DockStyle::Taskbar);
+        assert!(!s.taskbar_outline);
+        assert!(!s.hover_glow);
+        assert_eq!(s.bg_opacity, BG_OPACITY_MAX);
+        assert!(s.show_app_menu);
+        assert!(s.show_clock);
+        assert!(!s.show_battery, "wrong type keeps default");
+        assert!(s.show_wifi);
+        assert!(s.any_status_widget());
+
+        std::fs::write(
+            d.join("b.json"),
+            r#"{ "dock_style": "invalid", "taskbar_outline": "no", "hover_glow": "no", "bg_opacity": -0.5 }"#,
+        )
+        .unwrap();
+        let s2 = Settings::load_from(&d.join("b.json"));
+        assert_eq!(s2.dock_style, DockStyle::Dock);
+        assert!(s2.taskbar_outline, "wrong type keeps default");
+        assert!(s2.hover_glow, "wrong type keeps default");
+        assert_eq!(s2.bg_opacity, BG_OPACITY_MIN);
+
+        let mut s3 = Settings {
+            bg_opacity: f32::NAN,
+            ..Settings::default()
+        };
+        s3.clamp();
+        assert_eq!(s3.bg_opacity, BG_OPACITY_DEFAULT);
+
+        let p = d.join("c.json");
+        Settings {
+            dock_style: DockStyle::Taskbar,
+            ..Settings::default()
+        }
+        .save_to(&p)
+        .unwrap();
+        assert!(std::fs::read_to_string(&p)
+            .unwrap()
+            .contains("\"dock_style\": \"taskbar\""));
     }
 
     #[test]

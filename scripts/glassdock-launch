@@ -38,9 +38,23 @@ else
 fi
 [ -x "$bin" ] || die "$bin is not executable"
 
+restart=0
+if [ "${1:-}" = "--restart" ]; then
+    restart=1
+    shift
+fi
+
+if [ "$restart" -eq 1 ]; then
+    if [ -x "$script_dir/glassdockctl" ]; then
+        "$script_dir/glassdockctl" quit >/dev/null 2>&1 || true
+    elif command -v glassdockctl >/dev/null 2>&1; then
+        glassdockctl quit >/dev/null 2>&1 || true
+    fi
+fi
+
 lock="${XDG_RUNTIME_DIR:-/tmp}/glassdock-launch.lock"
 exec 9>"$lock"
-if ! flock -n 9; then
+if ! flock -w 1 9; then
     echo "glassdock-launch: already running" >&2
     exit 0
 fi

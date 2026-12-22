@@ -11,7 +11,10 @@
 //!
 //! Like the dock it redraws only while something animates or changed (frame-callback driven), so
 //! an untouched window costs no CPU.
-use crate::config::{self, Position, Settings, RECOMMENDED_MAX, RECOMMENDED_MIN, ZOOM_MAX, ZOOM_MIN};
+use crate::config::{
+    self, DockStyle, Position, Settings, BG_OPACITY_MAX, BG_OPACITY_MIN, RECOMMENDED_MAX, RECOMMENDED_MIN, ZOOM_MAX,
+    ZOOM_MIN,
+};
 use crate::gfx::{self, Gfx, Tex};
 use crate::i18n::{tr, Msg};
 use crate::raster::TextRenderer;
@@ -77,17 +80,22 @@ const XKB_MOD_CONTROL: u32 = 1 << 2;
 // ---------------------------------------------------------------------------------------------
 
 pub(crate) const WIN_W: f32 = 560.0;
-pub(crate) const WIN_H: f32 = 868.0;
+pub(crate) const WIN_H: f32 = 790.0;
 /// Matches Hyprland's `decoration:rounding` on this setup: the compositor blurs (and clips) the
 /// window with that radius, a larger one would leave blurred corners poking out of the glass.
 const WIN_RADIUS: f32 = 12.0;
 const TITLE_H: f32 = 48.0;
+const TAB_BAR_Y: f32 = TITLE_H;
+const TAB_BAR_H: f32 = 42.0;
+const TAB_SEG_W: f32 = 152.0;
+const TAB_SEG_H: f32 = 28.0;
+const CONTENT_Y: f32 = TAB_BAR_Y + TAB_BAR_H + 6.0;
 const CARD_MAX_W: f32 = 520.0;
 const SIDE_MIN: f32 = 20.0;
 const CARD_RADIUS: f32 = 14.0;
 const PAD: f32 = 16.0;
-const SEC_HEAD_H: f32 = 30.0;
-const SEC_GAP: f32 = 8.0;
+const SEC_HEAD_H: f32 = 28.0;
+const SEC_GAP: f32 = 10.0;
 const ROW_HINT_H: f32 = 58.0;
 const ROW_PLAIN_H: f32 = 48.0;
 const ROW_BTN_H: f32 = 56.0;
@@ -106,13 +114,15 @@ const STEP_BTN_W: f32 = 38.0;
 const STEP_BTN_H: f32 = 28.0;
 const STEP_VALUE_W: f32 = 34.0;
 const SEG_W: f32 = 70.0;
+const STYLE_SEG_W: f32 = 112.0;
 const SEG_H: f32 = 28.0;
-/// Space between the edge of the position selector and its segments.
+/// Space between the edge of a segmented selector and its segments.
 const SEG_PAD: f32 = 3.0;
 const CLEAR_W: f32 = 240.0;
 const CLEAR_H: f32 = 34.0;
 const CLOSE_D: f32 = 14.0;
 const ZOOM_STEP: f32 = 0.05;
+const OPACITY_STEP: f32 = 0.05;
 const RELOAD_INTERVAL: Duration = Duration::from_millis(80);
 pub(crate) const CLEARED_FOR: Duration = Duration::from_secs(2);
 
@@ -157,6 +167,14 @@ impl Rect {
     }
 }
 
+/// Active page in the settings window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub(crate) enum Tab {
+    #[default]
+    Appearance,
+    Widgets,
+}
+
 /// Everything the pointer can interact with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Ctl {
@@ -177,9 +195,20 @@ pub(crate) enum Ctl {
     BlurDock,
     BlurOverview,
     WindowPreview,
+    TabAppearance,
+    TabWidgets,
+    StyleDock,
+    StyleTaskbar,
+    TaskbarOutline,
+    HoverGlow,
+    BgOpacity,
+    ShowAppMenu,
+    ShowClock,
+    ShowBattery,
+    ShowWifi,
 }
 
-const CTL_COUNT: usize = 17;
+const CTL_COUNT: usize = 28;
 const ALL_CTLS: [Ctl; CTL_COUNT] = [
     Ctl::Close,
     Ctl::Magnification,
@@ -198,11 +227,26 @@ const ALL_CTLS: [Ctl; CTL_COUNT] = [
     Ctl::BlurDock,
     Ctl::BlurOverview,
     Ctl::WindowPreview,
+    Ctl::TabAppearance,
+    Ctl::TabWidgets,
+    Ctl::StyleDock,
+    Ctl::StyleTaskbar,
+    Ctl::TaskbarOutline,
+    Ctl::HoverGlow,
+    Ctl::BgOpacity,
+    Ctl::ShowAppMenu,
+    Ctl::ShowClock,
+    Ctl::ShowBattery,
+    Ctl::ShowWifi,
 ];
 
 impl Ctl {
     fn idx(self) -> usize {
         self as usize
+    }
+
+    fn is_slider(self) -> bool {
+        matches!(self, Ctl::Zoom | Ctl::BgOpacity)
     }
 
     /// The dock position a segment of the position selector stands for.
@@ -224,29 +268,65 @@ impl Ctl {
             Position::Right => Ctl::PosRight,
         }
     }
+
+    fn style(self) -> Option<DockStyle> {
+        match self {
+            Ctl::StyleDock => Some(DockStyle::Dock),
+            Ctl::StyleTaskbar => Some(DockStyle::Taskbar),
+            _ => None,
+        }
+    }
+
+    fn for_style(st: DockStyle) -> Ctl {
+        match st {
+            DockStyle::Dock => Ctl::StyleDock,
+            DockStyle::Taskbar => Ctl::StyleTaskbar,
+        }
+    }
 }
 
-// Row indices into `Layout::rows`.
-const ROW_POS: usize = 0;
-const ROW_HIDE: usize = 1;
-const ROW_LIVE: usize = 2;
-const ROW_OUTLINE: usize = 3;
-const ROW_MAG: usize = 4;
-const ROW_ZOOM: usize = 5;
-const ROW_PREVIEW: usize = 6;
-const ROW_REC: usize = 7;
-const ROW_COUNT: usize = 8;
-const ROW_CLEAR: usize = 9;
-const ROW_BLUR_DOCK: usize = 10;
-const ROW_BLUR_OV: usize = 11;
-const ROW_N: usize = 12;
-const ROW_HEIGHTS: [f32; ROW_N] = [
+// Appearance tab row indices into `Layout::app_rows`.
+const ROW_STYLE: usize = 0;
+const ROW_TASKBAR_OUTLINE: usize = 1;
+const ROW_POS: usize = 2;
+const ROW_OPACITY: usize = 3;
+const ROW_HIDE: usize = 4;
+const ROW_LIVE: usize = 5;
+const ROW_OUTLINE: usize = 6;
+const ROW_MAG: usize = 7;
+const ROW_ZOOM: usize = 8;
+const ROW_PREVIEW: usize = 9;
+const ROW_HOVER_GLOW: usize = 10;
+const APP_ROW_N: usize = 11;
+const APP_ROW_HEIGHTS: [f32; APP_ROW_N] = [
+    ROW_PLAIN_H,
+    ROW_HINT_H,
+    ROW_PLAIN_H,
     ROW_PLAIN_H,
     ROW_HINT_H,
     ROW_HINT_H,
     ROW_HINT_H,
     ROW_HINT_H,
     ROW_PLAIN_H,
+    ROW_HINT_H,
+    ROW_HINT_H,
+];
+
+// Widgets tab row indices into `Layout::wid_rows`.
+const WROW_APP_MENU: usize = 0;
+const WROW_CLOCK: usize = 1;
+const WROW_BATTERY: usize = 2;
+const WROW_WIFI: usize = 3;
+const WROW_REC: usize = 4;
+const WROW_COUNT: usize = 5;
+const WROW_CLEAR: usize = 6;
+const WROW_BLUR_DOCK: usize = 7;
+const WROW_BLUR_OV: usize = 8;
+const WID_ROW_N: usize = 9;
+const WID_ROW_HEIGHTS: [f32; WID_ROW_N] = [
+    ROW_HINT_H,
+    ROW_HINT_H,
+    ROW_HINT_H,
     ROW_HINT_H,
     ROW_HINT_H,
     ROW_PLAIN_H,
@@ -254,58 +334,105 @@ const ROW_HEIGHTS: [f32; ROW_N] = [
     ROW_HINT_H,
     ROW_HINT_H,
 ];
-/// (first row, number of rows) of each card.
-const SECTIONS: [(usize, usize); 3] = [(ROW_POS, 7), (ROW_REC, 3), (ROW_BLUR_DOCK, 2)];
+/// (first row, number of rows) of each card on the Widgets tab.
+const WID_SECTIONS: [(usize, usize); 3] = [(WROW_APP_MENU, 4), (WROW_REC, 3), (WROW_BLUR_DOCK, 2)];
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Layout {
     pub(crate) w: f32,
     pub(crate) h: f32,
     close: Rect,
-    heads: [Rect; 3],
-    cards: [Rect; 3],
-    rows: [Rect; ROW_N],
+    tab_track: Rect,
+    tabs: [Rect; 2],
+    app_head: Rect,
+    app_card: Rect,
+    app_rows: [Rect; APP_ROW_N],
+    wid_heads: [Rect; 3],
+    wid_cards: [Rect; 3],
+    wid_rows: [Rect; WID_ROW_N],
     footer_y: f32,
 }
 
 impl Layout {
-    /// Lays the page out for a window of `w` x `h`. The cards are centred and capped in width, so a
+    /// Lays both tabs out for a window of `w` x `h`. The cards are centred and capped in width, so a
     /// compositor that hands us a different size (tiling) still gets a sane page.
     pub(crate) fn new(w: f32, h: f32) -> Layout {
         let cw = (w - 2.0 * SIDE_MIN).clamp(0.0, CARD_MAX_W);
         let cx = ((w - cw) * 0.5).max(0.0);
-        let mut y = TITLE_H;
-        let mut heads = [Rect::default(); 3];
-        let mut cards = [Rect::default(); 3];
-        let mut rows = [Rect::default(); ROW_N];
-        for (si, &(first, n)) in SECTIONS.iter().enumerate() {
-            heads[si] = Rect::new(cx, y, cw, SEC_HEAD_H);
-            y += SEC_HEAD_H;
-            let top = y;
-            for r in first..first + n {
-                rows[r] = Rect::new(cx, y, cw, ROW_HEIGHTS[r]);
-                y += ROW_HEIGHTS[r];
-            }
-            cards[si] = Rect::new(cx, top, cw, y - top);
-            y += SEC_GAP;
+
+        let tw = 2.0 * TAB_SEG_W + 2.0 * SEG_PAD;
+        let th = TAB_SEG_H + 2.0 * SEG_PAD;
+        let tab_track = Rect::new((w - tw) * 0.5, TAB_BAR_Y + (TAB_BAR_H - th) * 0.5, tw, th);
+        let tabs = [
+            Rect::new(tab_track.x + SEG_PAD, tab_track.y + SEG_PAD, TAB_SEG_W, TAB_SEG_H),
+            Rect::new(
+                tab_track.x + SEG_PAD + TAB_SEG_W,
+                tab_track.y + SEG_PAD,
+                TAB_SEG_W,
+                TAB_SEG_H,
+            ),
+        ];
+
+        // Appearance tab: 1 card, 9 rows.
+        let mut ay = CONTENT_Y;
+        let app_head = Rect::new(cx, ay, cw, SEC_HEAD_H);
+        ay += SEC_HEAD_H;
+        let atop = ay;
+        let mut app_rows = [Rect::default(); APP_ROW_N];
+        for r in 0..APP_ROW_N {
+            app_rows[r] = Rect::new(cx, ay, cw, APP_ROW_HEIGHTS[r]);
+            ay += APP_ROW_HEIGHTS[r];
         }
+        let app_card = Rect::new(cx, atop, cw, ay - atop);
+
+        // Widgets tab: 3 cards, 9 rows.
+        let mut wy = CONTENT_Y;
+        let mut wid_heads = [Rect::default(); 3];
+        let mut wid_cards = [Rect::default(); 3];
+        let mut wid_rows = [Rect::default(); WID_ROW_N];
+        for (si, &(first, n)) in WID_SECTIONS.iter().enumerate() {
+            wid_heads[si] = Rect::new(cx, wy, cw, SEC_HEAD_H);
+            wy += SEC_HEAD_H;
+            let top = wy;
+            for r in first..first + n {
+                wid_rows[r] = Rect::new(cx, wy, cw, WID_ROW_HEIGHTS[r]);
+                wy += WID_ROW_HEIGHTS[r];
+            }
+            wid_cards[si] = Rect::new(cx, top, cw, wy - top);
+            wy += SEC_GAP;
+        }
+
         Layout {
             w,
             h,
             close: Rect::new(17.0, (TITLE_H - CLOSE_D) * 0.5, CLOSE_D, CLOSE_D),
-            heads,
-            cards,
-            rows,
-            footer_y: h - 26.0,
+            tab_track,
+            tabs,
+            app_head,
+            app_card,
+            app_rows,
+            wid_heads,
+            wid_cards,
+            wid_rows,
+            footer_y: h - 22.0,
         }
     }
 
     /// Rows that are followed by a hairline (every row but the last of its card).
-    fn separators(&self) -> Vec<Rect> {
+    fn separators(&self, tab: Tab) -> Vec<Rect> {
         let mut v = vec![];
-        for &(first, n) in &SECTIONS {
-            for row in self.rows.iter().skip(first).take(n - 1) {
-                v.push(Rect::new(row.x + PAD, row.bottom(), row.w - 2.0 * PAD, 1.0));
+        match tab {
+            Tab::Appearance => {
+                for row in self.app_rows.iter().take(APP_ROW_N - 1) {
+                    v.push(Rect::new(row.x + PAD, row.bottom(), row.w - 2.0 * PAD, 1.0));
+                }
+            }
+            Tab::Widgets => {
+                for &(first, n) in &WID_SECTIONS {
+                    for row in self.wid_rows.iter().skip(first).take(n - 1) {
+                        v.push(Rect::new(row.x + PAD, row.bottom(), row.w - 2.0 * PAD, 1.0));
+                    }
+                }
             }
         }
         v
@@ -384,6 +511,39 @@ fn fmt_zoom(z: f32) -> String {
     s + "x"
 }
 
+fn opacity_from_frac(f: f32) -> f32 {
+    BG_OPACITY_MIN + f.clamp(0.0, 1.0) * (BG_OPACITY_MAX - BG_OPACITY_MIN)
+}
+
+fn frac_from_opacity(op: f32) -> f32 {
+    ((op - BG_OPACITY_MIN) / (BG_OPACITY_MAX - BG_OPACITY_MIN)).clamp(0.0, 1.0)
+}
+
+fn snap_opacity(op: f32) -> f32 {
+    let n = ((op - BG_OPACITY_MIN) / OPACITY_STEP).round();
+    (BG_OPACITY_MIN + n * OPACITY_STEP).clamp(BG_OPACITY_MIN, BG_OPACITY_MAX)
+}
+
+fn fmt_opacity(op: f32) -> String {
+    format!("{}%", (op.clamp(0.0, 1.0) * 100.0).round() as u32)
+}
+
+fn style_selector(row: &Rect) -> (Rect, [Rect; 2]) {
+    let w = 2.0 * STYLE_SEG_W + 2.0 * SEG_PAD;
+    let h = SEG_H + 2.0 * SEG_PAD;
+    let track = Rect::new(row.right() - PAD - w, row.cy() - h * 0.5, w, h);
+    let segs = [
+        Rect::new(track.x + SEG_PAD, track.y + SEG_PAD, STYLE_SEG_W, SEG_H),
+        Rect::new(
+            track.x + SEG_PAD + STYLE_SEG_W,
+            track.y + SEG_PAD,
+            STYLE_SEG_W,
+            SEG_H,
+        ),
+    ];
+    (track, segs)
+}
+
 fn step_count(n: u32, delta: i32) -> u32 {
     (n as i64 + delta as i64).clamp(RECOMMENDED_MIN as i64, RECOMMENDED_MAX as i64) as u32
 }
@@ -419,6 +579,7 @@ struct Enabled {
     zoom: bool,
     minus: bool,
     plus: bool,
+    taskbar_outline: bool,
 }
 
 fn enabled(s: &Settings) -> Enabled {
@@ -426,59 +587,97 @@ fn enabled(s: &Settings) -> Enabled {
         zoom: s.magnification,
         minus: s.recommended && s.recommended_count > RECOMMENDED_MIN,
         plus: s.recommended && s.recommended_count < RECOMMENDED_MAX,
+        taskbar_outline: s.dock_style == DockStyle::Taskbar,
     }
 }
 
-fn hit_test(l: &Layout, en: &Enabled, x: f32, y: f32) -> Option<Ctl> {
+fn hit_test(l: &Layout, tab: Tab, en: &Enabled, x: f32, y: f32) -> Option<Ctl> {
     if l.close.inflate(6.0, 6.0).contains(x, y) {
         return Some(Ctl::Close);
     }
-    let (_, segs) = position_selector(&l.rows[ROW_POS]);
-    for (seg, c) in segs
-        .iter()
-        .zip([Ctl::PosBottom, Ctl::PosTop, Ctl::PosLeft, Ctl::PosRight])
-    {
+    for (seg, c) in l.tabs.iter().zip([Ctl::TabAppearance, Ctl::TabWidgets]) {
         if seg.inflate(0.0, SEG_PAD).contains(x, y) {
             return Some(c);
         }
     }
-    // A toggle is clickable on its whole row, which is a much bigger target than the capsule.
-    if l.rows[ROW_HIDE].contains(x, y) {
-        return Some(Ctl::AutoHide);
-    }
-    if l.rows[ROW_LIVE].contains(x, y) {
-        return Some(Ctl::LiveGlass);
-    }
-    if l.rows[ROW_OUTLINE].contains(x, y) {
-        return Some(Ctl::OutlineSystem);
-    }
-    if l.rows[ROW_BLUR_DOCK].contains(x, y) {
-        return Some(Ctl::BlurDock);
-    }
-    if l.rows[ROW_BLUR_OV].contains(x, y) {
-        return Some(Ctl::BlurOverview);
-    }
-    if l.rows[ROW_MAG].contains(x, y) {
-        return Some(Ctl::Magnification);
-    }
-    if l.rows[ROW_PREVIEW].contains(x, y) {
-        return Some(Ctl::WindowPreview);
-    }
-    if l.rows[ROW_REC].contains(x, y) {
-        return Some(Ctl::Recommended);
-    }
-    if en.zoom && slider_zone(&slider_track(&l.rows[ROW_ZOOM])).contains(x, y) {
-        return Some(Ctl::Zoom);
-    }
-    let (minus, _, plus) = stepper(&l.rows[ROW_COUNT]);
-    if en.minus && minus.contains(x, y) {
-        return Some(Ctl::Minus);
-    }
-    if en.plus && plus.contains(x, y) {
-        return Some(Ctl::Plus);
-    }
-    if clear_button(&l.rows[ROW_CLEAR]).contains(x, y) {
-        return Some(Ctl::Clear);
+    match tab {
+        Tab::Appearance => {
+            let (_, style_segs) = style_selector(&l.app_rows[ROW_STYLE]);
+            for (seg, c) in style_segs.iter().zip([Ctl::StyleDock, Ctl::StyleTaskbar]) {
+                if seg.inflate(0.0, SEG_PAD).contains(x, y) {
+                    return Some(c);
+                }
+            }
+            if en.taskbar_outline && l.app_rows[ROW_TASKBAR_OUTLINE].contains(x, y) {
+                return Some(Ctl::TaskbarOutline);
+            }
+            let (_, segs) = position_selector(&l.app_rows[ROW_POS]);
+            for (seg, c) in segs
+                .iter()
+                .zip([Ctl::PosBottom, Ctl::PosTop, Ctl::PosLeft, Ctl::PosRight])
+            {
+                if seg.inflate(0.0, SEG_PAD).contains(x, y) {
+                    return Some(c);
+                }
+            }
+            if slider_zone(&slider_track(&l.app_rows[ROW_OPACITY])).contains(x, y) {
+                return Some(Ctl::BgOpacity);
+            }
+            if l.app_rows[ROW_HIDE].contains(x, y) {
+                return Some(Ctl::AutoHide);
+            }
+            if l.app_rows[ROW_LIVE].contains(x, y) {
+                return Some(Ctl::LiveGlass);
+            }
+            if l.app_rows[ROW_OUTLINE].contains(x, y) {
+                return Some(Ctl::OutlineSystem);
+            }
+            if l.app_rows[ROW_MAG].contains(x, y) {
+                return Some(Ctl::Magnification);
+            }
+            if en.zoom && slider_zone(&slider_track(&l.app_rows[ROW_ZOOM])).contains(x, y) {
+                return Some(Ctl::Zoom);
+            }
+            if l.app_rows[ROW_PREVIEW].contains(x, y) {
+                return Some(Ctl::WindowPreview);
+            }
+            if l.app_rows[ROW_HOVER_GLOW].contains(x, y) {
+                return Some(Ctl::HoverGlow);
+            }
+        }
+        Tab::Widgets => {
+            if l.wid_rows[WROW_APP_MENU].contains(x, y) {
+                return Some(Ctl::ShowAppMenu);
+            }
+            if l.wid_rows[WROW_CLOCK].contains(x, y) {
+                return Some(Ctl::ShowClock);
+            }
+            if l.wid_rows[WROW_BATTERY].contains(x, y) {
+                return Some(Ctl::ShowBattery);
+            }
+            if l.wid_rows[WROW_WIFI].contains(x, y) {
+                return Some(Ctl::ShowWifi);
+            }
+            if l.wid_rows[WROW_REC].contains(x, y) {
+                return Some(Ctl::Recommended);
+            }
+            let (minus, _, plus) = stepper(&l.wid_rows[WROW_COUNT]);
+            if en.minus && minus.contains(x, y) {
+                return Some(Ctl::Minus);
+            }
+            if en.plus && plus.contains(x, y) {
+                return Some(Ctl::Plus);
+            }
+            if clear_button(&l.wid_rows[WROW_CLEAR]).contains(x, y) {
+                return Some(Ctl::Clear);
+            }
+            if l.wid_rows[WROW_BLUR_DOCK].contains(x, y) {
+                return Some(Ctl::BlurDock);
+            }
+            if l.wid_rows[WROW_BLUR_OV].contains(x, y) {
+                return Some(Ctl::BlurOverview);
+            }
+        }
     }
     None
 }
@@ -495,6 +694,10 @@ fn activate(s: &mut Settings, c: Ctl) -> bool {
         Ctl::Magnification => s.magnification = !s.magnification,
         Ctl::WindowPreview => s.window_preview = !s.window_preview,
         Ctl::Recommended => s.recommended = !s.recommended,
+        Ctl::ShowAppMenu => s.show_app_menu = !s.show_app_menu,
+        Ctl::ShowClock => s.show_clock = !s.show_clock,
+        Ctl::ShowBattery => s.show_battery = !s.show_battery,
+        Ctl::ShowWifi => s.show_wifi = !s.show_wifi,
         Ctl::Minus => s.recommended_count = step_count(s.recommended_count, -1),
         Ctl::Plus => s.recommended_count = step_count(s.recommended_count, 1),
         Ctl::PosBottom | Ctl::PosTop | Ctl::PosLeft | Ctl::PosRight => {
@@ -502,7 +705,14 @@ fn activate(s: &mut Settings, c: Ctl) -> bool {
                 s.position = p;
             }
         }
-        Ctl::Close | Ctl::Zoom | Ctl::Clear => {}
+        Ctl::StyleDock | Ctl::StyleTaskbar => {
+            if let Some(st) = c.style() {
+                s.dock_style = st;
+            }
+        }
+        Ctl::TaskbarOutline => s.taskbar_outline = !s.taskbar_outline,
+        Ctl::HoverGlow => s.hover_glow = !s.hover_glow,
+        Ctl::Close | Ctl::Zoom | Ctl::BgOpacity | Ctl::Clear | Ctl::TabAppearance | Ctl::TabWidgets => {}
     }
     *s != before
 }
@@ -512,6 +722,17 @@ fn drag_zoom(s: &mut Settings, x: f32, track: &Rect) -> bool {
     let z = snap_zoom(zoom_from_frac(slider_frac(x, track)));
     if (z - s.zoom).abs() > 1e-4 {
         s.zoom = z;
+        true
+    } else {
+        false
+    }
+}
+
+/// Sets the background opacity from a pointer x while dragging; returns whether the value changed.
+fn drag_opacity(s: &mut Settings, x: f32, track: &Rect) -> bool {
+    let op = snap_opacity(opacity_from_frac(slider_frac(x, track)));
+    if (op - s.bg_opacity).abs() > 1e-4 {
+        s.bg_opacity = op;
         true
     } else {
         false
@@ -651,6 +872,7 @@ pub(crate) struct Effects {
 pub(crate) struct Ui {
     pub(crate) s: Settings,
     pub(crate) lay: Layout,
+    pub(crate) tab: Tab,
     pub(crate) hover: Option<Ctl>,
     pressed: Option<Ctl>,
     /// "History cleared" is showing instead of the button label.
@@ -662,6 +884,7 @@ impl Ui {
         Ui {
             s,
             lay,
+            tab: Tab::Appearance,
             hover: None,
             pressed: None,
             cleared: false,
@@ -669,11 +892,15 @@ impl Ui {
     }
 
     fn hit(&self, x: f32, y: f32) -> Option<Ctl> {
-        hit_test(&self.lay, &enabled(&self.s), x, y)
+        hit_test(&self.lay, self.tab, &enabled(&self.s), x, y)
     }
 
     fn zoom_track(&self) -> Rect {
-        slider_track(&self.lay.rows[ROW_ZOOM])
+        slider_track(&self.lay.app_rows[ROW_ZOOM])
+    }
+
+    fn opacity_track(&self) -> Rect {
+        slider_track(&self.lay.app_rows[ROW_OPACITY])
     }
 
     pub(crate) fn press(&mut self, x: f32, y: f32) -> Effects {
@@ -697,6 +924,14 @@ impl Ui {
                     fx.reload_soon = true;
                 }
             }
+            Some(Ctl::BgOpacity) => {
+                self.pressed = hit;
+                let track = self.opacity_track();
+                if drag_opacity(&mut self.s, x, &track) {
+                    fx.save = true;
+                    fx.reload_soon = true;
+                }
+            }
             Some(_) => self.pressed = hit,
         }
         fx
@@ -704,10 +939,19 @@ impl Ui {
 
     pub(crate) fn motion(&mut self, x: f32, y: f32) -> Effects {
         let mut fx = Effects::default();
-        // While dragging the slider the pointer may be anywhere (it is grabbed), keep following it.
+        // While dragging a slider the pointer may be anywhere (it is grabbed), keep following it.
         if self.pressed == Some(Ctl::Zoom) {
             let track = self.zoom_track();
             if drag_zoom(&mut self.s, x, &track) {
+                fx.save = true;
+                fx.reload_soon = true;
+                fx.redraw = true;
+            }
+            return fx;
+        }
+        if self.pressed == Some(Ctl::BgOpacity) {
+            let track = self.opacity_track();
+            if drag_opacity(&mut self.s, x, &track) {
                 fx.save = true;
                 fx.reload_soon = true;
                 fx.redraw = true;
@@ -730,11 +974,19 @@ impl Ui {
         let hit = self.hit(x, y);
         self.hover = hit;
         match self.pressed.take() {
-            Some(Ctl::Zoom) => fx.reload_now = true,
+            Some(c) if c.is_slider() => fx.reload_now = true,
             // A press acts on release, and only if the pointer is still on the control.
             Some(c) if hit == Some(c) => match c {
                 Ctl::Close => fx.close = true,
                 Ctl::Clear => fx.clear_history = true,
+                Ctl::TabAppearance => {
+                    self.tab = Tab::Appearance;
+                    self.hover = self.hit(x, y);
+                }
+                Ctl::TabWidgets => {
+                    self.tab = Tab::Widgets;
+                    self.hover = self.hit(x, y);
+                }
                 _ => {
                     if activate(&mut self.s, c) {
                         fx.save = true;
@@ -753,7 +1005,7 @@ impl Ui {
             ..Effects::default()
         };
         self.hover = None;
-        if self.pressed.take() == Some(Ctl::Zoom) {
+        if self.pressed.take().is_some_and(Ctl::is_slider) {
             fx.reload_now = true;
         }
         fx
@@ -764,22 +1016,24 @@ impl Ui {
 // Animation state.
 // ---------------------------------------------------------------------------------------------
 
+const TOGGLE_COUNT: usize = 14;
+
 /// Smoothed values the renderer reads. Every one follows a target derived from `Ui`.
 pub(crate) struct Anims {
     hover: [f32; CTL_COUNT],
     press: [f32; CTL_COUNT],
     /// Slide position of the toggles.
-    on: [f32; 8],
-    /// 1 = enabled: zoom row, count row, minus, plus.
-    en: [f32; 4],
+    on: [f32; TOGGLE_COUNT],
+    /// 1 = enabled: zoom row, count row, minus, plus, taskbar outline.
+    en: [f32; 5],
     cleared: f32,
 }
 
 pub(crate) struct Targets {
     pub(crate) hover: [f32; CTL_COUNT],
     pub(crate) press: [f32; CTL_COUNT],
-    pub(crate) on: [f32; 8],
-    pub(crate) en: [f32; 4],
+    pub(crate) on: [f32; TOGGLE_COUNT],
+    pub(crate) en: [f32; 5],
     pub(crate) cleared: f32,
 }
 
@@ -789,9 +1043,9 @@ pub(crate) fn targets(ui: &Ui) -> Targets {
     let mut press = [0.0; CTL_COUNT];
     for c in ALL_CTLS {
         hover[c.idx()] = f(ui.hover == Some(c));
-        // The slider keeps its pressed look while dragged outside of the control; a button only
-        // while the pointer is still over it (releasing there would cancel the click).
-        press[c.idx()] = f(ui.pressed == Some(c) && (c == Ctl::Zoom || ui.hover == Some(c)));
+        // Sliders keep their pressed look while dragged outside of the control; buttons only
+        // while the pointer is still over them (releasing elsewhere cancels the click).
+        press[c.idx()] = f(ui.pressed == Some(c) && (c.is_slider() || ui.hover == Some(c)));
     }
     let en = enabled(&ui.s);
     Targets {
@@ -806,12 +1060,19 @@ pub(crate) fn targets(ui: &Ui) -> Targets {
             f(ui.s.blur_dock),
             f(ui.s.blur_overview),
             f(ui.s.window_preview),
+            f(ui.s.show_app_menu),
+            f(ui.s.show_clock),
+            f(ui.s.show_battery),
+            f(ui.s.show_wifi),
+            f(ui.s.taskbar_outline),
+            f(ui.s.hover_glow),
         ],
         en: [
             f(en.zoom),
             f(ui.s.recommended),
             f(en.minus || !ui.s.recommended),
             f(en.plus || !ui.s.recommended),
+            f(en.taskbar_outline),
         ],
         cleared: f(ui.cleared),
     }
@@ -853,14 +1114,12 @@ impl Anims {
         };
         for i in 0..CTL_COUNT {
             go(&mut self.hover[i], t.hover[i], 0.060);
-            // Faster in than out would feel jumpy; a single time constant is enough.
             go(&mut self.press[i], t.press[i], 0.045);
         }
-        for i in 0..8 {
-            // About 4 time constants = the 150-200 ms slide of the brief.
+        for i in 0..TOGGLE_COUNT {
             go(&mut self.on[i], t.on[i], 0.045);
         }
-        for i in 0..4 {
+        for i in 0..5 {
             go(&mut self.en[i], t.en[i], 0.080);
         }
         go(&mut self.cleared, t.cleared, 0.070);
@@ -875,7 +1134,9 @@ impl Anims {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum DebugCmd {
     Toggle(Ctl),
+    Tab(Tab),
     Slider(f32),
+    Opacity(f32),
     Count(u32),
     Hover(Ctl),
     Press(Ctl),
@@ -902,6 +1163,17 @@ fn parse_ctl(s: &str) -> Option<Ctl> {
         "14" | "blurdock" => Some(Ctl::BlurDock),
         "15" | "bluroverview" => Some(Ctl::BlurOverview),
         "16" | "preview" | "windowpreview" => Some(Ctl::WindowPreview),
+        "17" | "tabappearance" | "appearance" => Some(Ctl::TabAppearance),
+        "18" | "tabwidgets" | "widgets" => Some(Ctl::TabWidgets),
+        "19" | "dock" | "styledock" => Some(Ctl::StyleDock),
+        "20" | "taskbar" | "styletaskbar" => Some(Ctl::StyleTaskbar),
+        "21" | "opacity" | "bgopacity" => Some(Ctl::BgOpacity),
+        "22" | "appmenu" => Some(Ctl::ShowAppMenu),
+        "23" | "clock" => Some(Ctl::ShowClock),
+        "24" | "battery" => Some(Ctl::ShowBattery),
+        "25" | "wifi" => Some(Ctl::ShowWifi),
+        "26" | "baroutline" | "taskbaroutline" => Some(Ctl::TaskbarOutline),
+        "27" | "glow" | "hoverglow" => Some(Ctl::HoverGlow),
         _ => None,
     }
 }
@@ -919,12 +1191,23 @@ pub(crate) fn parse_debug(spec: &str) -> Vec<(u64, DebugCmd)> {
         let (k, v) = item.split_once(':').unwrap_or((item, ""));
         let cmd = match k.trim() {
             "toggle" => parse_ctl(v).map(DebugCmd::Toggle),
+            "tab" => match v.trim().to_ascii_lowercase().as_str() {
+                "appearance" | "0" => Some(DebugCmd::Tab(Tab::Appearance)),
+                "widgets" | "1" => Some(DebugCmd::Tab(Tab::Widgets)),
+                _ => None,
+            },
             "slider" => v
                 .trim()
                 .parse::<f32>()
                 .ok()
                 .filter(|f| f.is_finite())
                 .map(DebugCmd::Slider),
+            "opacity" => v
+                .trim()
+                .parse::<f32>()
+                .ok()
+                .filter(|f| f.is_finite())
+                .map(DebugCmd::Opacity),
             "count" => v.trim().parse::<u32>().ok().map(DebugCmd::Count),
             "hover" => parse_ctl(v).map(DebugCmd::Hover),
             "press" => parse_ctl(v).map(DebugCmd::Press),
@@ -951,7 +1234,9 @@ pub(crate) fn apply_debug(ui: &mut Ui, cmds: &[DebugCmd]) -> Option<f32> {
             DebugCmd::Toggle(ctl) => {
                 activate(&mut ui.s, *ctl);
             }
+            DebugCmd::Tab(tab) => ui.tab = *tab,
             DebugCmd::Slider(f) => ui.s.zoom = snap_zoom(zoom_from_frac(*f)),
+            DebugCmd::Opacity(f) => ui.s.bg_opacity = snap_opacity(opacity_from_frac(*f)),
             DebugCmd::Count(n) => ui.s.recommended_count = (*n).clamp(RECOMMENDED_MIN, RECOMMENDED_MAX),
             DebugCmd::Hover(ctl) => ui.hover = Some(*ctl),
             DebugCmd::Press(ctl) => {
@@ -1446,8 +1731,9 @@ impl Renderer {
         let l = &ui.lay;
         let s = &ui.s;
 
-        // Cards.
-        let card = Style {
+        self.draw_tab_bar(cv, l, ui.tab, an);
+
+        let card_style = Style {
             top: white(0.090),
             bot: white(0.045),
             stroke_a: white(0.22),
@@ -1457,193 +1743,224 @@ impl Renderer {
             glow: 0.5,
             ..Style::NONE
         };
-        for c in &l.cards {
-            self.boxed(cv, *c, CARD_RADIUS, &card);
-        }
-        for sep in l.separators() {
-            self.boxed(cv, sep, 0.0, &Style::flat(white(0.085)));
-        }
-
-        // Section headers.
         let head_col = with_alpha(rgb(TEXT), 0.62);
-        for (i, msg) in [Msg::SecAppearance, Msg::SecRecommended, Msg::SecEffects]
-            .into_iter()
-            .enumerate()
-        {
-            let h = &l.heads[i];
-            self.text(
-                cv,
-                tr(msg),
-                12.0,
-                true,
-                Align::Left,
-                h.x + 8.0,
-                h.bottom() - 9.0,
-                head_col,
-            );
-        }
-
         let dim = |e: f32| 1.0 - 0.58 * (1.0 - e);
-        // Rows: (row, label, hint, dimming)
-        let rows = [
-            (ROW_POS, Msg::DockPosition, None, 1.0),
-            (ROW_HIDE, Msg::AutoHide, Some(Msg::AutoHideHint), 1.0),
-            (ROW_LIVE, Msg::LiveGlass, Some(Msg::LiveGlassHint), 1.0),
-            (ROW_OUTLINE, Msg::OutlineSystem, Some(Msg::OutlineSystemHint), 1.0),
-            (ROW_MAG, Msg::Magnification, Some(Msg::MagnificationHint), 1.0),
-            (ROW_ZOOM, Msg::Zoom, None, dim(an.en[0])),
-            (ROW_PREVIEW, Msg::WindowPreview, Some(Msg::WindowPreviewHint), 1.0),
-            (ROW_REC, Msg::ShowRecommended, Some(Msg::ShowRecommendedHint), 1.0),
-            (ROW_COUNT, Msg::RecommendedCount, None, dim(an.en[1])),
-            (ROW_BLUR_DOCK, Msg::BlurDock, Some(Msg::BlurDockHint), 1.0),
-            (ROW_BLUR_OV, Msg::BlurOverview, Some(Msg::BlurOverviewHint), 1.0),
-        ];
-        for (ri, label, hint, dm) in rows {
-            let row = l.rows[ri];
-            let x = row.x + PAD;
-            // The widest control of every row is 170 px (slider + value) or the toggle.
-            let ctl_w = match ri {
-                ROW_ZOOM => SLIDER_W + 70.0,
-                ROW_COUNT => 2.0 * STEP_BTN_W + STEP_VALUE_W + 12.0,
-                ROW_POS => 4.0 * SEG_W + 2.0 * SEG_PAD + 12.0,
-                _ => TOGGLE_W + 12.0,
-            };
-            let max_w = row.w - 2.0 * PAD - ctl_w;
-            let lab = self.fit(tr(label), 14.0, false, max_w);
-            match hint {
-                Some(h) => {
+
+        match ui.tab {
+            Tab::Appearance => {
+                self.boxed(cv, l.app_card, CARD_RADIUS, &card_style);
+                for sep in l.separators(Tab::Appearance) {
+                    self.boxed(cv, sep, 0.0, &Style::flat(white(0.085)));
+                }
+                self.text(
+                    cv,
+                    tr(Msg::SecAppearance),
+                    12.0,
+                    true,
+                    Align::Left,
+                    l.app_head.x + 8.0,
+                    l.app_head.bottom() - 9.0,
+                    head_col,
+                );
+
+                let rows = [
+                    (ROW_STYLE, Msg::DockStyle, None, 1.0),
+                    (
+                        ROW_TASKBAR_OUTLINE,
+                        Msg::TaskbarOutline,
+                        Some(Msg::TaskbarOutlineHint),
+                        dim(an.en[4]),
+                    ),
+                    (ROW_POS, Msg::DockPosition, None, 1.0),
+                    (ROW_OPACITY, Msg::BgOpacity, None, 1.0),
+                    (ROW_HIDE, Msg::AutoHide, Some(Msg::AutoHideHint), 1.0),
+                    (ROW_LIVE, Msg::LiveGlass, Some(Msg::LiveGlassHint), 1.0),
+                    (ROW_OUTLINE, Msg::OutlineSystem, Some(Msg::OutlineSystemHint), 1.0),
+                    (ROW_MAG, Msg::Magnification, Some(Msg::MagnificationHint), 1.0),
+                    (ROW_ZOOM, Msg::Zoom, None, dim(an.en[0])),
+                    (ROW_PREVIEW, Msg::WindowPreview, Some(Msg::WindowPreviewHint), 1.0),
+                    (ROW_HOVER_GLOW, Msg::HoverGlow, Some(Msg::HoverGlowHint), 1.0),
+                ];
+                for (ri, label, hint, dm) in rows {
+                    let ctl_w = match ri {
+                        ROW_STYLE => 2.0 * STYLE_SEG_W + 2.0 * SEG_PAD + 12.0,
+                        ROW_POS => 4.0 * SEG_W + 2.0 * SEG_PAD + 12.0,
+                        ROW_OPACITY | ROW_ZOOM => SLIDER_W + 70.0,
+                        _ => TOGGLE_W + 12.0,
+                    };
+                    self.draw_row_text(cv, l.app_rows[ri], label, hint, ctl_w, dm);
+                }
+
+                self.draw_style_selector(cv, &l.app_rows[ROW_STYLE], s.dock_style, an);
+                let dtb = dim(an.en[4]);
+                self.draw_toggle(
+                    cv,
+                    &l.app_rows[ROW_TASKBAR_OUTLINE],
+                    an.on[12],
+                    Ctl::TaskbarOutline,
+                    an,
+                    dtb,
+                );
+                self.draw_position_selector(cv, &l.app_rows[ROW_POS], s.position, an);
+
+                // Background opacity slider.
+                let opr = l.app_rows[ROW_OPACITY];
+                let op_track = slider_track(&opr);
+                self.text(
+                    cv,
+                    &fmt_opacity(s.bg_opacity),
+                    13.0,
+                    true,
+                    Align::Right,
+                    op_track.x - SLIDER_KNOB_W * 0.5 - 8.0,
+                    opr.cy() + 4.6,
+                    with_alpha(rgb(TEXT), 0.80),
+                );
+                self.draw_slider(cv, &op_track, frac_from_opacity(s.bg_opacity), Ctl::BgOpacity, an, 1.0, 1.0);
+
+                // Toggles.
+                self.draw_toggle(cv, &l.app_rows[ROW_HIDE], an.on[2], Ctl::AutoHide, an, 1.0);
+                self.draw_toggle(cv, &l.app_rows[ROW_LIVE], an.on[3], Ctl::LiveGlass, an, 1.0);
+                self.draw_toggle(cv, &l.app_rows[ROW_OUTLINE], an.on[4], Ctl::OutlineSystem, an, 1.0);
+                self.draw_toggle(cv, &l.app_rows[ROW_MAG], an.on[0], Ctl::Magnification, an, 1.0);
+                self.draw_toggle(cv, &l.app_rows[ROW_PREVIEW], an.on[7], Ctl::WindowPreview, an, 1.0);
+                self.draw_toggle(cv, &l.app_rows[ROW_HOVER_GLOW], an.on[13], Ctl::HoverGlow, an, 1.0);
+
+                // Zoom slider and its value.
+                let zr = l.app_rows[ROW_ZOOM];
+                let dz = dim(an.en[0]);
+                let track = slider_track(&zr);
+                self.text(
+                    cv,
+                    &fmt_zoom(s.zoom),
+                    13.0,
+                    true,
+                    Align::Right,
+                    track.x - SLIDER_KNOB_W * 0.5 - 8.0,
+                    zr.cy() + 4.6,
+                    with_alpha(rgb(TEXT), 0.80 * dz),
+                );
+                self.draw_slider(cv, &track, frac_from_zoom(s.zoom), Ctl::Zoom, an, dz, an.en[0]);
+            }
+            Tab::Widgets => {
+                for c in &l.wid_cards {
+                    self.boxed(cv, *c, CARD_RADIUS, &card_style);
+                }
+                for sep in l.separators(Tab::Widgets) {
+                    self.boxed(cv, sep, 0.0, &Style::flat(white(0.085)));
+                }
+                for (i, msg) in [Msg::SecWidgets, Msg::SecRecommended, Msg::SecEffects]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let h = &l.wid_heads[i];
                     self.text(
                         cv,
-                        &lab,
-                        14.0,
-                        false,
+                        tr(msg),
+                        12.0,
+                        true,
                         Align::Left,
-                        x,
-                        row.y + 24.5,
-                        with_alpha(rgb(TEXT), 0.95 * dm),
-                    );
-                    let hs = self.fit(tr(h), 11.5, false, max_w);
-                    self.text(
-                        cv,
-                        &hs,
-                        11.5,
-                        false,
-                        Align::Left,
-                        x,
-                        row.y + 43.5,
-                        with_alpha(rgb(TEXT), 0.60 * dm),
+                        h.x + 8.0,
+                        h.bottom() - 9.0,
+                        head_col,
                     );
                 }
-                None => {
-                    self.text(
-                        cv,
-                        &lab,
-                        14.0,
-                        false,
-                        Align::Left,
-                        x,
-                        row.cy() + 5.0,
-                        with_alpha(rgb(TEXT), 0.95 * dm),
-                    );
+
+                let rows = [
+                    (WROW_APP_MENU, Msg::ShowAppMenu, Some(Msg::ShowAppMenuHint), 1.0),
+                    (WROW_CLOCK, Msg::ShowClock, Some(Msg::ShowClockHint), 1.0),
+                    (WROW_BATTERY, Msg::ShowBattery, Some(Msg::ShowBatteryHint), 1.0),
+                    (WROW_WIFI, Msg::ShowWifi, Some(Msg::ShowWifiHint), 1.0),
+                    (WROW_REC, Msg::ShowRecommended, Some(Msg::ShowRecommendedHint), 1.0),
+                    (WROW_COUNT, Msg::RecommendedCount, None, dim(an.en[1])),
+                    (WROW_BLUR_DOCK, Msg::BlurDock, Some(Msg::BlurDockHint), 1.0),
+                    (WROW_BLUR_OV, Msg::BlurOverview, Some(Msg::BlurOverviewHint), 1.0),
+                ];
+                for (ri, label, hint, dm) in rows {
+                    let ctl_w = match ri {
+                        WROW_COUNT => 2.0 * STEP_BTN_W + STEP_VALUE_W + 12.0,
+                        _ => TOGGLE_W + 12.0,
+                    };
+                    self.draw_row_text(cv, l.wid_rows[ri], label, hint, ctl_w, dm);
                 }
+
+                self.draw_toggle(cv, &l.wid_rows[WROW_APP_MENU], an.on[8], Ctl::ShowAppMenu, an, 1.0);
+                self.draw_toggle(cv, &l.wid_rows[WROW_CLOCK], an.on[9], Ctl::ShowClock, an, 1.0);
+                self.draw_toggle(cv, &l.wid_rows[WROW_BATTERY], an.on[10], Ctl::ShowBattery, an, 1.0);
+                self.draw_toggle(cv, &l.wid_rows[WROW_WIFI], an.on[11], Ctl::ShowWifi, an, 1.0);
+                self.draw_toggle(cv, &l.wid_rows[WROW_REC], an.on[1], Ctl::Recommended, an, 1.0);
+                self.draw_toggle(cv, &l.wid_rows[WROW_BLUR_DOCK], an.on[5], Ctl::BlurDock, an, 1.0);
+                self.draw_toggle(cv, &l.wid_rows[WROW_BLUR_OV], an.on[6], Ctl::BlurOverview, an, 1.0);
+
+                // Stepper.
+                let cr = l.wid_rows[WROW_COUNT];
+                let dc = dim(an.en[1]);
+                let (minus, value, plus) = stepper(&cr);
+                self.draw_pill(cv, minus, Ctl::Minus, an, dc * (0.45 + 0.55 * an.en[2]));
+                self.draw_pill(cv, plus, Ctl::Plus, an, dc * (0.45 + 0.55 * an.en[3]));
+                let ink = with_alpha(rgb(TEXT), 0.95 * dc);
+                let minus_ink = with_alpha(ink, 0.45 + 0.55 * an.en[2]);
+                let plus_ink = with_alpha(ink, 0.45 + 0.55 * an.en[3]);
+                let (mr, pr) = (
+                    minus.scaled(1.0 - 0.02 * an.press[Ctl::Minus.idx()]),
+                    plus.scaled(1.0 - 0.02 * an.press[Ctl::Plus.idx()]),
+                );
+                self.boxed(
+                    cv,
+                    Rect::new(mr.cx() - 5.0, mr.cy() - 1.0, 10.0, 2.0),
+                    1.0,
+                    &Style::flat(minus_ink),
+                );
+                self.boxed(
+                    cv,
+                    Rect::new(pr.cx() - 5.0, pr.cy() - 1.0, 10.0, 2.0),
+                    1.0,
+                    &Style::flat(plus_ink),
+                );
+                self.boxed(
+                    cv,
+                    Rect::new(pr.cx() - 1.0, pr.cy() - 5.0, 2.0, 10.0),
+                    1.0,
+                    &Style::flat(plus_ink),
+                );
+                self.text(
+                    cv,
+                    &s.recommended_count.to_string(),
+                    15.0,
+                    true,
+                    Align::Center,
+                    value.cx(),
+                    value.cy() + 5.4,
+                    ink,
+                );
+
+                // Clear history button.
+                let br = clear_button(&l.wid_rows[WROW_CLEAR]);
+                self.draw_pill(cv, br, Ctl::Clear, an, 1.0);
+                let k = an.press[Ctl::Clear.idx()];
+                let r = br.scaled(1.0 - 0.02 * k);
+                self.text(
+                    cv,
+                    tr(Msg::ClearHistory),
+                    13.0,
+                    true,
+                    Align::Center,
+                    r.cx(),
+                    r.cy() + 4.6,
+                    [1.0, 0.60, 0.57, 0.97 * (1.0 - an.cleared)],
+                );
+                self.text(
+                    cv,
+                    tr(Msg::HistoryCleared),
+                    13.0,
+                    true,
+                    Align::Center,
+                    r.cx(),
+                    r.cy() + 4.6,
+                    [0.56, 0.93, 0.66, 0.95 * an.cleared],
+                );
             }
         }
-
-        self.draw_position_selector(cv, &l.rows[ROW_POS], s.position, an);
-
-        // Toggles.
-        self.draw_toggle(cv, &l.rows[ROW_HIDE], an.on[2], Ctl::AutoHide, an, 1.0);
-        self.draw_toggle(cv, &l.rows[ROW_LIVE], an.on[3], Ctl::LiveGlass, an, 1.0);
-        self.draw_toggle(cv, &l.rows[ROW_OUTLINE], an.on[4], Ctl::OutlineSystem, an, 1.0);
-        self.draw_toggle(cv, &l.rows[ROW_MAG], an.on[0], Ctl::Magnification, an, 1.0);
-        self.draw_toggle(cv, &l.rows[ROW_PREVIEW], an.on[7], Ctl::WindowPreview, an, 1.0);
-        self.draw_toggle(cv, &l.rows[ROW_REC], an.on[1], Ctl::Recommended, an, 1.0);
-        self.draw_toggle(cv, &l.rows[ROW_BLUR_DOCK], an.on[5], Ctl::BlurDock, an, 1.0);
-        self.draw_toggle(cv, &l.rows[ROW_BLUR_OV], an.on[6], Ctl::BlurOverview, an, 1.0);
-
-        // Zoom slider and its value.
-        let zr = l.rows[ROW_ZOOM];
-        let dz = dim(an.en[0]);
-        let track = slider_track(&zr);
-        self.text(
-            cv,
-            &fmt_zoom(s.zoom),
-            13.0,
-            true,
-            Align::Right,
-            track.x - SLIDER_KNOB_W * 0.5 - 8.0,
-            zr.cy() + 4.6,
-            with_alpha(rgb(TEXT), 0.80 * dz),
-        );
-        self.draw_slider(cv, &track, frac_from_zoom(s.zoom), an, dz, an.en[0]);
-
-        // Stepper.
-        let cr = l.rows[ROW_COUNT];
-        let dc = dim(an.en[1]);
-        let (minus, value, plus) = stepper(&cr);
-        self.draw_pill(cv, minus, Ctl::Minus, an, dc * (0.45 + 0.55 * an.en[2]));
-        self.draw_pill(cv, plus, Ctl::Plus, an, dc * (0.45 + 0.55 * an.en[3]));
-        let ink = with_alpha(rgb(TEXT), 0.95 * dc);
-        let minus_ink = with_alpha(ink, 0.45 + 0.55 * an.en[2]);
-        let plus_ink = with_alpha(ink, 0.45 + 0.55 * an.en[3]);
-        let (mr, pr) = (
-            minus.scaled(1.0 - 0.02 * an.press[Ctl::Minus.idx()]),
-            plus.scaled(1.0 - 0.02 * an.press[Ctl::Plus.idx()]),
-        );
-        self.boxed(
-            cv,
-            Rect::new(mr.cx() - 5.0, mr.cy() - 1.0, 10.0, 2.0),
-            1.0,
-            &Style::flat(minus_ink),
-        );
-        self.boxed(
-            cv,
-            Rect::new(pr.cx() - 5.0, pr.cy() - 1.0, 10.0, 2.0),
-            1.0,
-            &Style::flat(plus_ink),
-        );
-        self.boxed(
-            cv,
-            Rect::new(pr.cx() - 1.0, pr.cy() - 5.0, 2.0, 10.0),
-            1.0,
-            &Style::flat(plus_ink),
-        );
-        self.text(
-            cv,
-            &s.recommended_count.to_string(),
-            15.0,
-            true,
-            Align::Center,
-            value.cx(),
-            value.cy() + 5.4,
-            ink,
-        );
-
-        // Clear history button.
-        let br = clear_button(&l.rows[ROW_CLEAR]);
-        self.draw_pill(cv, br, Ctl::Clear, an, 1.0);
-        let k = an.press[Ctl::Clear.idx()];
-        let r = br.scaled(1.0 - 0.02 * k);
-        self.text(
-            cv,
-            tr(Msg::ClearHistory),
-            13.0,
-            true,
-            Align::Center,
-            r.cx(),
-            r.cy() + 4.6,
-            [1.0, 0.60, 0.57, 0.97 * (1.0 - an.cleared)],
-        );
-        self.text(
-            cv,
-            tr(Msg::HistoryCleared),
-            13.0,
-            true,
-            Align::Center,
-            r.cx(),
-            r.cy() + 4.6,
-            [0.56, 0.93, 0.66, 0.95 * an.cleared],
-        );
 
         // Footer.
         let foot = format!("GlassDock  ·  {}", env!("CARGO_PKG_VERSION"));
@@ -1657,6 +1974,140 @@ impl Renderer {
             l.footer_y,
             with_alpha(rgb(TEXT), 0.36),
         );
+    }
+
+    fn draw_row_text(&mut self, cv: Canvas, row: Rect, label: Msg, hint: Option<Msg>, ctl_w: f32, dm: f32) {
+        let x = row.x + PAD;
+        let max_w = row.w - 2.0 * PAD - ctl_w;
+        let lab = self.fit(tr(label), 14.0, false, max_w);
+        match hint {
+            Some(h) => {
+                self.text(
+                    cv,
+                    &lab,
+                    14.0,
+                    false,
+                    Align::Left,
+                    x,
+                    row.y + 24.5,
+                    with_alpha(rgb(TEXT), 0.95 * dm),
+                );
+                let hs = self.fit(tr(h), 11.5, false, max_w);
+                self.text(
+                    cv,
+                    &hs,
+                    11.5,
+                    false,
+                    Align::Left,
+                    x,
+                    row.y + 43.5,
+                    with_alpha(rgb(TEXT), 0.60 * dm),
+                );
+            }
+            None => {
+                self.text(
+                    cv,
+                    &lab,
+                    14.0,
+                    false,
+                    Align::Left,
+                    x,
+                    row.cy() + 5.0,
+                    with_alpha(rgb(TEXT), 0.95 * dm),
+                );
+            }
+        }
+    }
+
+    fn draw_tab_bar(&mut self, cv: Canvas, l: &Layout, active: Tab, an: &Anims) {
+        let off = Style {
+            top: [0.80, 0.82, 0.90, 0.16],
+            bot: [0.72, 0.75, 0.84, 0.24],
+            stroke_a: white(0.24),
+            stroke_b: white(0.08),
+            stroke_w: 1.0,
+            spec: 0.35,
+            shade: 0.45,
+            ..Style::NONE
+        };
+        self.boxed(cv, l.tab_track, l.tab_track.h * 0.5, &off);
+        for (seg, (tab, ctl, msg)) in l.tabs.iter().zip([
+            (Tab::Appearance, Ctl::TabAppearance, Msg::TabAppearance),
+            (Tab::Widgets, Ctl::TabWidgets, Msg::SecWidgets),
+        ]) {
+            let hv = an.hover[ctl.idx()];
+            let selected = active == tab;
+            let r = seg.scaled(1.0 - 0.02 * an.press[ctl.idx()]);
+            if selected {
+                let st = Style {
+                    top: white(0.28),
+                    bot: white(0.18),
+                    stroke_a: white(0.42),
+                    stroke_b: white(0.14),
+                    stroke_w: 1.0,
+                    spec: 0.7,
+                    shade: 0.3,
+                    shadow: [0.22, 3.0, 1.5],
+                    ..Style::NONE
+                };
+                self.boxed(cv, r, r.h * 0.5, &st);
+            } else if hv > 0.01 {
+                self.boxed(cv, r, r.h * 0.5, &Style::flat(white(0.10 * hv)));
+            }
+            let ink = if selected {
+                white(0.98)
+            } else {
+                with_alpha(rgb(TEXT), 0.70 + 0.20 * hv)
+            };
+            let txt = self.fit(tr(msg), 12.5, true, TAB_SEG_W - 14.0);
+            self.text(cv, &txt, 12.5, true, Align::Center, r.cx(), r.cy() + 4.4, ink);
+        }
+    }
+
+    fn draw_style_selector(&mut self, cv: Canvas, row: &Rect, current: DockStyle, an: &Anims) {
+        let (track, segs) = style_selector(row);
+        let off = Style {
+            top: [0.80, 0.82, 0.90, 0.22],
+            bot: [0.72, 0.75, 0.84, 0.30],
+            stroke_a: white(0.24),
+            stroke_b: white(0.07),
+            stroke_w: 1.0,
+            spec: 0.30,
+            shade: 0.5,
+            ..Style::NONE
+        };
+        self.boxed(cv, track, track.h * 0.5, &off);
+        let labels = [Msg::StyleFloating, Msg::StyleTaskbar];
+        for (i, (seg, msg)) in segs.iter().zip(labels).enumerate() {
+            let st_val = DockStyle::ALL[i];
+            let ctl = Ctl::for_style(st_val);
+            let hv = an.hover[ctl.idx()];
+            let selected = st_val == current;
+            let r = seg.scaled(1.0 - 0.02 * an.press[ctl.idx()]);
+            if selected {
+                let st = Style {
+                    top: [GREEN[0] + 0.05, GREEN[1] + 0.04, GREEN[2] + 0.05, 1.0],
+                    bot: [GREEN[0] - 0.04, GREEN[1] - 0.06, GREEN[2] - 0.04, 1.0],
+                    stroke_a: white(0.30),
+                    stroke_b: white(0.08),
+                    stroke_w: 1.0,
+                    spec: 0.6,
+                    shade: 0.5,
+                    shadow: [0.25, 3.0, 1.5],
+                    ..Style::NONE
+                };
+                self.boxed(cv, r, r.h * 0.5, &st);
+            } else if hv > 0.01 {
+                self.boxed(cv, r, r.h * 0.5, &Style::flat(white(0.13 * hv)));
+            }
+            let ink = if selected {
+                white(0.98)
+            } else {
+                with_alpha(rgb(TEXT), 0.80 + 0.15 * hv)
+            };
+            let txt = self.fit(tr(msg), 12.5, true, STYLE_SEG_W - 10.0);
+            self.text(cv, &txt, 12.5, true, Align::Center, r.cx(), r.cy() + 4.4, ink);
+        }
     }
 
     /// The glass knob shared by toggle and slider. `press` 0..1 makes it clearer (see-through).
@@ -1747,9 +2198,10 @@ impl Renderer {
         }
     }
 
-    fn draw_slider(&self, cv: Canvas, track: &Rect, frac: f32, an: &Anims, fade: f32, en: f32) {
-        let hv = an.hover[Ctl::Zoom.idx()];
-        let pr = an.press[Ctl::Zoom.idx()];
+    #[allow(clippy::too_many_arguments)]
+    fn draw_slider(&self, cv: Canvas, track: &Rect, frac: f32, ctl: Ctl, an: &Anims, fade: f32, en: f32) {
+        let hv = an.hover[ctl.idx()];
+        let pr = an.press[ctl.idx()];
         let empty = Style {
             top: [0.8, 0.82, 0.9, 0.20],
             bot: [0.8, 0.82, 0.9, 0.28],
@@ -2561,49 +3013,60 @@ mod tests {
     #[test]
     fn layout_is_inside_the_window_and_ordered() {
         let l = lay();
-        let mut prev = TITLE_H;
-        for (i, &(first, n)) in SECTIONS.iter().enumerate() {
-            assert!(l.heads[i].y >= prev);
-            assert_eq!(l.cards[i].y, l.heads[i].bottom());
-            for r in first..first + n {
-                let row = l.rows[r];
-                assert!(row.x >= l.cards[i].x && row.right() <= l.cards[i].right() + 0.01);
-                assert!(row.y >= l.cards[i].y && row.bottom() <= l.cards[i].bottom() + 0.01);
-            }
-            prev = l.cards[i].bottom();
+        assert!(l.app_head.y >= l.tab_track.bottom());
+        assert_eq!(l.app_card.y, l.app_head.bottom());
+        for row in l.app_rows {
+            assert!(row.x >= l.app_card.x && row.right() <= l.app_card.right() + 0.01);
+            assert!(row.y >= l.app_card.y && row.bottom() <= l.app_card.bottom() + 0.01);
         }
-        assert!(prev < l.footer_y - 14.0, "the footer must clear the last card");
-        assert!(l.cards[1].right() <= WIN_W && l.cards[1].x >= 0.0);
+        assert!(l.app_card.bottom() < l.footer_y - 14.0, "appearance tab clears footer");
+        assert!(l.app_card.right() <= WIN_W && l.app_card.x >= 0.0);
+
+        let mut prev = l.tab_track.bottom();
+        for (i, &(first, n)) in WID_SECTIONS.iter().enumerate() {
+            assert!(l.wid_heads[i].y >= prev);
+            assert_eq!(l.wid_cards[i].y, l.wid_heads[i].bottom());
+            for r in first..first + n {
+                let row = l.wid_rows[r];
+                assert!(row.x >= l.wid_cards[i].x && row.right() <= l.wid_cards[i].right() + 0.01);
+                assert!(row.y >= l.wid_cards[i].y && row.bottom() <= l.wid_cards[i].bottom() + 0.01);
+            }
+            prev = l.wid_cards[i].bottom();
+        }
+        assert!(prev < l.footer_y - 14.0, "widgets tab clears footer");
+        assert!(l.wid_cards[1].right() <= WIN_W && l.wid_cards[1].x >= 0.0);
     }
 
     #[test]
     fn layout_survives_odd_sizes() {
         for (w, h) in [(0.0, 0.0), (10.0, 10.0), (1920.0, 1080.0), (560.0, 100.0)] {
             let l = Layout::new(w, h);
-            assert!(l.cards[0].w >= 0.0 && l.cards[0].w <= CARD_MAX_W);
-            assert!(l.cards[0].x >= 0.0);
+            assert!(l.app_card.w >= 0.0 && l.app_card.w <= CARD_MAX_W);
+            assert!(l.app_card.x >= 0.0);
         }
-        // Wide window: the cards stay centred.
         let l = Layout::new(1000.0, 700.0);
-        assert!((l.cards[0].cx() - 500.0).abs() < 0.01);
+        assert!((l.app_card.cx() - 500.0).abs() < 0.01);
     }
 
     #[test]
     fn controls_fit_in_their_rows() {
         let l = lay();
-        let t = toggle_track(&l.rows[ROW_MAG]);
-        assert!(t.x > l.rows[ROW_MAG].x && t.right() < l.rows[ROW_MAG].right());
-        assert!((t.cy() - l.rows[ROW_MAG].cy()).abs() < 0.01);
-        let (m, v, p) = stepper(&l.rows[ROW_COUNT]);
+        let t = toggle_track(&l.app_rows[ROW_MAG]);
+        assert!(t.x > l.app_rows[ROW_MAG].x && t.right() < l.app_rows[ROW_MAG].right());
+        assert!((t.cy() - l.app_rows[ROW_MAG].cy()).abs() < 0.01);
+        let (st_track, st_segs) = style_selector(&l.app_rows[ROW_STYLE]);
+        assert!(st_track.x > l.app_rows[ROW_STYLE].x + 120.0 && st_track.right() < l.app_rows[ROW_STYLE].right());
+        assert!(st_segs[0].x >= st_track.x && st_segs[1].right() <= st_track.right());
+        let (m, v, p) = stepper(&l.wid_rows[WROW_COUNT]);
         assert!(m.right() <= v.x + 0.01 && v.right() <= p.x + 0.01);
-        assert!(p.right() < l.rows[ROW_COUNT].right());
-        let b = clear_button(&l.rows[ROW_CLEAR]);
-        assert!((b.cx() - l.rows[ROW_CLEAR].cx()).abs() < 0.01);
+        assert!(p.right() < l.wid_rows[WROW_COUNT].right());
+        let b = clear_button(&l.wid_rows[WROW_CLEAR]);
+        assert!((b.cx() - l.wid_rows[WROW_CLEAR].cx()).abs() < 0.01);
     }
 
     #[test]
     fn slider_maps_position_to_value_and_back() {
-        let track = slider_track(&lay().rows[ROW_ZOOM]);
+        let track = slider_track(&lay().app_rows[ROW_ZOOM]);
         assert_eq!(slider_frac(track.x - 500.0, &track), 0.0);
         assert_eq!(slider_frac(track.right() + 500.0, &track), 1.0);
         assert_eq!(slider_frac(f32::NAN, &track), 0.0);
@@ -2615,11 +3078,14 @@ mod tests {
         for z in [ZOOM_MIN, 1.5, 1.78, ZOOM_MAX] {
             assert!((zoom_from_zoom_roundtrip(z) - z).abs() < 1e-4);
         }
-        // The knob centre is where the value says.
         let k = slider_knob(&track, 0.0, 0.0);
         assert!((k.cx() - (track.x + SLIDER_KNOB_W * 0.5)).abs() < 1e-3);
         let k = slider_knob(&track, 1.0, 0.0);
         assert!((k.cx() - (track.right() - SLIDER_KNOB_W * 0.5)).abs() < 1e-3);
+        assert_eq!(snap_opacity(0.53), 0.55);
+        assert_eq!(fmt_opacity(0.0), "0%");
+        assert_eq!(fmt_opacity(0.55), "55%");
+        assert_eq!(fmt_opacity(1.0), "100%");
     }
 
     fn zoom_from_zoom_roundtrip(z: f32) -> f32 {
@@ -2663,15 +3129,15 @@ mod tests {
         assert_eq!(parse_ctl("outline"), Some(Ctl::OutlineSystem));
         let l = lay();
         assert!(
-            l.rows[ROW_CLEAR].bottom() <= l.footer_y,
-            "the last row ends above the footer"
+            l.wid_rows[WROW_CLEAR].bottom() <= l.footer_y,
+            "the widgets card ends above the footer"
         );
     }
 
     #[test]
     fn position_selector_fits_hits_and_sets_the_position() {
         let l = lay();
-        let row = l.rows[ROW_POS];
+        let row = l.app_rows[ROW_POS];
         let (track, segs) = position_selector(&row);
         assert!(
             track.x > row.x + 120.0 && track.right() < row.right(),
@@ -2684,10 +3150,10 @@ mod tests {
         let en = enabled(&Settings::default());
         let want = [Ctl::PosBottom, Ctl::PosTop, Ctl::PosLeft, Ctl::PosRight];
         for (seg, c) in segs.iter().zip(want) {
-            assert_eq!(hit_test(&l, &en, seg.cx(), seg.cy()), Some(c));
+            assert_eq!(hit_test(&l, Tab::Appearance, &en, seg.cx(), seg.cy()), Some(c));
         }
         assert_eq!(
-            hit_test(&l, &en, row.x + 20.0, row.cy()),
+            hit_test(&l, Tab::Appearance, &en, row.x + 20.0, row.cy()),
             None,
             "the label is not a control"
         );
@@ -2705,7 +3171,6 @@ mod tests {
             assert_eq!(s.position, p);
         }
         assert_eq!(parse_ctl("left"), Some(Ctl::PosLeft));
-        // A click acts on release, through the state machine.
         let mut u = ui();
         let seg = segs[2];
         u.press(seg.cx(), seg.cy());
@@ -2725,10 +3190,25 @@ mod tests {
         assert!(activate(&mut s, Ctl::WindowPreview));
         assert!(s.window_preview);
         assert_eq!(parse_ctl("preview"), Some(Ctl::WindowPreview));
+        assert!(activate(&mut s, Ctl::StyleTaskbar));
+        assert_eq!(s.dock_style, DockStyle::Taskbar);
+        assert!(s.taskbar_outline);
+        assert!(activate(&mut s, Ctl::TaskbarOutline));
+        assert!(!s.taskbar_outline);
+        assert_eq!(parse_ctl("taskbaroutline"), Some(Ctl::TaskbarOutline));
+        assert!(s.hover_glow);
+        assert!(activate(&mut s, Ctl::HoverGlow));
+        assert!(!s.hover_glow);
+        assert_eq!(parse_ctl("hoverglow"), Some(Ctl::HoverGlow));
+        assert!(activate(&mut s, Ctl::ShowAppMenu) && s.show_app_menu);
+        assert!(activate(&mut s, Ctl::ShowClock) && s.show_clock);
+        assert!(activate(&mut s, Ctl::ShowBattery) && s.show_battery);
+        assert!(activate(&mut s, Ctl::ShowWifi) && s.show_wifi);
         assert!(activate(&mut s, Ctl::Recommended));
         assert!(!s.recommended);
         assert!(!activate(&mut s, Ctl::Clear));
         assert!(!activate(&mut s, Ctl::Close));
+        assert!(!activate(&mut s, Ctl::TabWidgets));
     }
 
     #[test]
@@ -2736,84 +3216,131 @@ mod tests {
         let l = lay();
         let mut s = Settings::default();
         let en = enabled(&s);
-        let zr = &l.rows[ROW_ZOOM];
+
+        // Tabs work from either page.
+        assert_eq!(
+            hit_test(&l, Tab::Appearance, &en, l.tabs[1].cx(), l.tabs[1].cy()),
+            Some(Ctl::TabWidgets)
+        );
+        assert_eq!(
+            hit_test(&l, Tab::Widgets, &en, l.tabs[0].cx(), l.tabs[0].cy()),
+            Some(Ctl::TabAppearance)
+        );
+
+        // Compact bar outline toggle is disabled in floating dock mode, enabled in taskbar mode.
+        let tbr = &l.app_rows[ROW_TASKBAR_OUTLINE];
+        assert_eq!(hit_test(&l, Tab::Appearance, &en, tbr.x + 30.0, tbr.cy()), None);
+        let mut s_tb = Settings {
+            dock_style: DockStyle::Taskbar,
+            ..Settings::default()
+        };
+        let en_tb = enabled(&s_tb);
+        assert_eq!(
+            hit_test(&l, Tab::Appearance, &en_tb, tbr.x + 30.0, tbr.cy()),
+            Some(Ctl::TaskbarOutline)
+        );
+        assert!(activate(&mut s_tb, Ctl::TaskbarOutline) && !s_tb.taskbar_outline);
+
+        // Appearance tab controls.
+        let zr = &l.app_rows[ROW_ZOOM];
         let track = slider_track(zr);
-        assert_eq!(hit_test(&l, &en, track.cx(), track.cy()), Some(Ctl::Zoom));
+        assert_eq!(hit_test(&l, Tab::Appearance, &en, track.cx(), track.cy()), Some(Ctl::Zoom));
+        let op_track = slider_track(&l.app_rows[ROW_OPACITY]);
         assert_eq!(
-            hit_test(&l, &en, l.rows[ROW_MAG].x + 30.0, l.rows[ROW_MAG].cy()),
+            hit_test(&l, Tab::Appearance, &en, op_track.cx(), op_track.cy()),
+            Some(Ctl::BgOpacity)
+        );
+        assert_eq!(
+            hit_test(&l, Tab::Appearance, &en, l.app_rows[ROW_MAG].x + 30.0, l.app_rows[ROW_MAG].cy()),
             Some(Ctl::Magnification)
         );
-        // The whole outline row toggles, and its neighbours keep their own controls.
-        let orow = l.rows[ROW_OUTLINE];
-        assert_eq!(hit_test(&l, &en, orow.x + 30.0, orow.cy()), Some(Ctl::OutlineSystem));
+        let orow = l.app_rows[ROW_OUTLINE];
+        assert_eq!(hit_test(&l, Tab::Appearance, &en, orow.x + 30.0, orow.cy()), Some(Ctl::OutlineSystem));
         let t = toggle_track(&orow);
-        assert_eq!(hit_test(&l, &en, t.cx(), t.cy()), Some(Ctl::OutlineSystem));
-        assert_eq!(hit_test(&l, &en, orow.x + 30.0, orow.y - 1.0), Some(Ctl::LiveGlass));
+        assert_eq!(hit_test(&l, Tab::Appearance, &en, t.cx(), t.cy()), Some(Ctl::OutlineSystem));
+        assert_eq!(hit_test(&l, Tab::Appearance, &en, orow.x + 30.0, orow.y - 1.0), Some(Ctl::LiveGlass));
         assert_eq!(
-            hit_test(&l, &en, orow.x + 30.0, orow.bottom() + 1.0),
+            hit_test(&l, Tab::Appearance, &en, orow.x + 30.0, orow.bottom() + 1.0),
             Some(Ctl::Magnification)
         );
-        let prow = l.rows[ROW_PREVIEW];
-        assert_eq!(hit_test(&l, &en, prow.x + 30.0, prow.cy()), Some(Ctl::WindowPreview));
+        let prow = l.app_rows[ROW_PREVIEW];
+        assert_eq!(hit_test(&l, Tab::Appearance, &en, prow.x + 30.0, prow.cy()), Some(Ctl::WindowPreview));
         let pt = toggle_track(&prow);
-        assert_eq!(hit_test(&l, &en, pt.cx(), pt.cy()), Some(Ctl::WindowPreview));
-        // The compositor-effects card: each row toggles its own option.
-        for (row, ctl) in [(ROW_BLUR_DOCK, Ctl::BlurDock), (ROW_BLUR_OV, Ctl::BlurOverview)] {
-            let t = toggle_track(&l.rows[row]);
-            assert_eq!(hit_test(&l, &en, t.cx(), t.cy()), Some(ctl));
+        assert_eq!(hit_test(&l, Tab::Appearance, &en, pt.cx(), pt.cy()), Some(Ctl::WindowPreview));
+        let grow = l.app_rows[ROW_HOVER_GLOW];
+        assert_eq!(hit_test(&l, Tab::Appearance, &en, grow.x + 30.0, grow.cy()), Some(Ctl::HoverGlow));
+        let gt = toggle_track(&grow);
+        assert_eq!(hit_test(&l, Tab::Appearance, &en, gt.cx(), gt.cy()), Some(Ctl::HoverGlow));
+
+        // Widgets tab controls.
+        for (row, ctl) in [
+            (WROW_APP_MENU, Ctl::ShowAppMenu),
+            (WROW_CLOCK, Ctl::ShowClock),
+            (WROW_BATTERY, Ctl::ShowBattery),
+            (WROW_WIFI, Ctl::ShowWifi),
+            (WROW_BLUR_DOCK, Ctl::BlurDock),
+            (WROW_BLUR_OV, Ctl::BlurOverview),
+        ] {
+            let t = toggle_track(&l.wid_rows[row]);
+            assert_eq!(hit_test(&l, Tab::Widgets, &en, t.cx(), t.cy()), Some(ctl));
         }
         let mut s2 = Settings::default();
         assert!(activate(&mut s2, Ctl::BlurDock) && s2.blur_dock && !s2.blur_overview);
         assert!(activate(&mut s2, Ctl::BlurOverview) && s2.blur_overview);
         assert!(activate(&mut s2, Ctl::BlurDock) && !s2.blur_dock && s2.blur_overview);
-        assert!(l.rows[ROW_BLUR_OV].bottom() <= WIN_H, "the new card fits in the window");
-        assert_eq!(hit_test(&l, &en, l.close.cx(), l.close.cy()), Some(Ctl::Close));
-        assert_eq!(hit_test(&l, &en, 280.0, 20.0), None, "the title area is not a control");
-        let (m, _, p) = stepper(&l.rows[ROW_COUNT]);
-        assert_eq!(hit_test(&l, &en, m.cx(), m.cy()), Some(Ctl::Minus));
-        assert_eq!(hit_test(&l, &en, p.cx(), p.cy()), Some(Ctl::Plus));
-        let b = clear_button(&l.rows[ROW_CLEAR]);
-        assert_eq!(hit_test(&l, &en, b.cx(), b.cy()), Some(Ctl::Clear));
-        // Magnification off: the slider is dead. Recommended off: the stepper is dead.
+        assert!(l.wid_rows[WROW_BLUR_OV].bottom() <= WIN_H, "the widgets tab fits in the window");
+        assert_eq!(hit_test(&l, Tab::Appearance, &en, l.close.cx(), l.close.cy()), Some(Ctl::Close));
+        assert_eq!(hit_test(&l, Tab::Appearance, &en, 280.0, 20.0), None, "the title area is not a control");
+        let (m, _, p) = stepper(&l.wid_rows[WROW_COUNT]);
+        assert_eq!(hit_test(&l, Tab::Widgets, &en, m.cx(), m.cy()), Some(Ctl::Minus));
+        assert_eq!(hit_test(&l, Tab::Widgets, &en, p.cx(), p.cy()), Some(Ctl::Plus));
+        let b = clear_button(&l.wid_rows[WROW_CLEAR]);
+        assert_eq!(hit_test(&l, Tab::Widgets, &en, b.cx(), b.cy()), Some(Ctl::Clear));
+
         s.magnification = false;
         s.recommended = false;
         let en = enabled(&s);
-        assert_eq!(hit_test(&l, &en, track.cx(), track.cy()), None);
-        assert_eq!(hit_test(&l, &en, m.cx(), m.cy()), None);
-        assert_eq!(hit_test(&l, &en, p.cx(), p.cy()), None);
-        // At the limits only the useful button works.
+        assert_eq!(hit_test(&l, Tab::Appearance, &en, track.cx(), track.cy()), None);
+        assert_eq!(hit_test(&l, Tab::Widgets, &en, m.cx(), m.cy()), None);
+        assert_eq!(hit_test(&l, Tab::Widgets, &en, p.cx(), p.cy()), None);
         let s = Settings {
             recommended_count: RECOMMENDED_MAX,
             ..Settings::default()
         };
         let en = enabled(&s);
         assert!(en.minus && !en.plus);
-        assert_eq!(hit_test(&l, &en, -5.0, -5.0), None);
-        assert_eq!(hit_test(&l, &en, f32::NAN, 3.0), None);
+        assert_eq!(hit_test(&l, Tab::Appearance, &en, -5.0, -5.0), None);
+        assert_eq!(hit_test(&l, Tab::Appearance, &en, f32::NAN, 3.0), None);
     }
 
     #[test]
     fn click_acts_on_release_only_over_the_control() {
         let mut u = ui();
-        let row = u.lay.rows[ROW_MAG];
+        let row = u.lay.app_rows[ROW_MAG];
         let (x, y) = (row.x + 40.0, row.cy());
         let fx = u.press(x, y);
         assert!(!fx.save && u.s.magnification, "nothing happens on press");
         let fx = u.release(x, y);
         assert!(fx.save && fx.reload_now && !u.s.magnification);
-        // Press, move away, release: cancelled.
         let fx = u.press(x, y);
         assert!(fx.redraw);
         u.motion(5.0, 200.0);
         let fx = u.release(5.0, 200.0);
         assert!(!fx.save && !u.s.magnification);
-        // Close and clear report their effect.
+
+        // Switching to the Widgets tab does not save/reload.
+        let t = u.lay.tabs[1];
+        u.press(t.cx(), t.cy());
+        let fx = u.release(t.cx(), t.cy());
+        assert!(!fx.save && !fx.reload_now && u.tab == Tab::Widgets);
+
+        let b = clear_button(&u.lay.wid_rows[WROW_CLEAR]);
+        u.press(b.cx(), b.cy());
+        assert!(u.release(b.cx(), b.cy()).clear_history);
+
         let c = u.lay.close;
         u.press(c.cx(), c.cy());
         assert!(u.release(c.cx(), c.cy()).close);
-        let b = clear_button(&u.lay.rows[ROW_CLEAR]);
-        u.press(b.cx(), b.cy());
-        assert!(u.release(b.cx(), b.cy()).clear_history);
     }
 
     #[test]
@@ -2828,9 +3355,16 @@ mod tests {
         assert_eq!(u.s.zoom, ZOOM_MAX);
         let fx = u.release(track.right() + 400.0, track.cy());
         assert!(fx.reload_now && u.pressed.is_none());
-        // Leaving while dragging also finishes the drag.
         u.press(track.x, track.cy());
         assert!(u.leave().reload_now);
+
+        // Opacity slider behaves the same way.
+        let op_track = u.opacity_track();
+        let fx = u.press(op_track.x + 2.0, op_track.cy());
+        assert!(fx.save && fx.reload_soon && u.s.bg_opacity == BG_OPACITY_MIN);
+        let fx = u.motion(op_track.right() + 200.0, op_track.cy());
+        assert!(fx.save && fx.reload_soon && u.s.bg_opacity == BG_OPACITY_MAX);
+        assert!(u.release(op_track.right(), op_track.cy()).reload_now);
     }
 
     #[test]
@@ -2839,7 +3373,7 @@ mod tests {
         assert!(u.press(300.0, 20.0).move_window);
         u.release(300.0, 20.0);
         let mut u = ui();
-        let card = u.lay.cards[0];
+        let card = u.lay.app_card;
         assert!(!u.press(card.x + 4.0, card.y + 1.0).move_window);
         let mut u = ui();
         assert!(!u.press(10.0, WIN_H - 5.0).move_window);
@@ -2876,7 +3410,7 @@ mod tests {
 
     #[test]
     fn knob_stretches_towards_the_free_side() {
-        let t = toggle_track(&lay().rows[ROW_MAG]);
+        let t = toggle_track(&lay().app_rows[ROW_MAG]);
         let off = toggle_knob(&t, 0.0, 1.0);
         let on = toggle_knob(&t, 1.0, 1.0);
         assert!((off.x - (t.x + 3.0)).abs() < 1e-3, "off: the left edge stays");
@@ -2898,9 +3432,7 @@ mod tests {
         assert_eq!(g.change(t1 + Duration::from_millis(5)), Gate::Nothing);
         assert!(g.timer_fired(t0 + RELOAD_INTERVAL));
         assert!(!g.timer_fired(t0 + RELOAD_INTERVAL), "only once");
-        // After the interval a change is sent immediately again.
         assert_eq!(g.change(t0 + RELOAD_INTERVAL * 3), Gate::SendNow);
-        // A forced reload (release) clears the pending one.
         let t = t0 + RELOAD_INTERVAL * 3 + Duration::from_millis(1);
         assert!(matches!(g.change(t), Gate::Schedule(_)));
         g.force(t);
@@ -2943,7 +3475,7 @@ mod tests {
     #[test]
     fn debug_spec_parsing() {
         let c = parse_debug(
-            "toggle:mag, slider:0.6,hover:clear,press:5,cleared,count:4,bogus:1,slider:x,scale:1.5,@250:toggle:rec",
+            "toggle:mag, slider:0.6,hover:clear,press:5,cleared,count:4,bogus:1,slider:x,scale:1.5,@250:toggle:rec,tab:widgets,opacity:0.4",
         );
         assert_eq!(
             c,
@@ -2956,6 +3488,8 @@ mod tests {
                 (0, DebugCmd::Count(4)),
                 (0, DebugCmd::Scale(1.5)),
                 (250, DebugCmd::Toggle(Ctl::Recommended)),
+                (0, DebugCmd::Tab(Tab::Widgets)),
+                (0, DebugCmd::Opacity(0.4)),
             ]
         );
         assert!(parse_debug("").is_empty());
@@ -2964,16 +3498,23 @@ mod tests {
         let sc = apply_debug(&mut u, &c);
         assert_eq!(sc, Some(1.5));
         assert!(!u.s.magnification && u.cleared && u.s.recommended_count == 4);
+        assert_eq!(u.tab, Tab::Widgets);
+        assert_eq!(u.s.bg_opacity, 0.4);
         assert_eq!(u.pressed, Some(Ctl::Plus));
     }
 
     #[test]
     fn separators_sit_between_rows_of_one_card() {
         let l = lay();
-        let seps = l.separators();
-        assert_eq!(seps.len(), 9);
-        for s in seps {
-            assert!(l.cards.iter().any(|c| s.y > c.y && s.bottom() < c.bottom()));
+        let seps_app = l.separators(Tab::Appearance);
+        assert_eq!(seps_app.len(), APP_ROW_N - 1);
+        for s in seps_app {
+            assert!(s.y > l.app_card.y && s.bottom() < l.app_card.bottom());
+        }
+        let seps_wid = l.separators(Tab::Widgets);
+        assert_eq!(seps_wid.len(), 6);
+        for s in seps_wid {
+            assert!(l.wid_cards.iter().any(|c| s.y > c.y && s.bottom() < c.bottom()));
         }
     }
 }

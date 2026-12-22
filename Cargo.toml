@@ -1,6 +1,6 @@
 [package]
 name = "glassdock"
-version = "0.9.0"
+version = "1.0.0"
 edition = "2021"
 description = "A universal liquid-glass dock for Linux (Wayland & X11) with macOS-style magnification (GLES 3, Rust)"
 license = "MIT"
