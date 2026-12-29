@@ -152,6 +152,8 @@ struct WaylandApp {
     // Compositor window trackers
     hypr: Option<model::Hypr>,
     parser: model::EventParser,
+    /// When the event stream was last (re)connected; paces the reconnections.
+    hypr_connected_at: Instant,
     wlr_toplevel_mgr: Option<ZwlrForeignToplevelManagerV1>,
     wlr_tracker: WlrToplevelTracker,
     plasma_wm: Option<OrgKdePlasmaWindowManagement>,
@@ -240,6 +242,7 @@ pub fn run() -> Result<()> {
         cursor_serial: 0,
         hypr,
         parser: model::EventParser::new(),
+        hypr_connected_at: Instant::now(),
         wlr_toplevel_mgr,
         wlr_tracker: WlrToplevelTracker::default(),
         plasma_wm,
@@ -258,29 +261,9 @@ pub fn run() -> Result<()> {
         .map_err(|e| anyhow!("calloop wayland: {e}"))?;
 
     // Hyprland events (windows, workspaces, monitors)
-    if let Some(h) = app.hypr.as_ref() {
-        match h.event_stream() {
-            Ok(stream) => {
-                let src = Generic::new(stream, Interest::READ, Mode::Level);
-                loop_handle
-                    .insert_source(src, |_, stream, app: &mut WaylandApp| {
-                        let mut buf = [0u8; 8192];
-                        loop {
-                            match unsafe { stream.get_mut() }.read(&mut buf) {
-                                Ok(0) => {
-                                    app.core.quit = true;
-                                    return Ok(PostAction::Remove);
-                                }
-                                Ok(n) => app.on_hypr_data(&buf[..n]),
-                                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
-                                Err(_) => break,
-                            }
-                        }
-                        Ok(PostAction::Continue)
-                    })
-                    .map_err(|e| anyhow!("event source: {e}"))?;
-            }
-            Err(e) => eprintln!("no Hyprland event stream: {e}"),
+    if app.hypr.is_some() {
+        if let Err(e) = app.connect_hypr_events() {
+            eprintln!("no Hyprland event stream: {e}");
         }
     }
 
@@ -372,11 +355,21 @@ pub fn run() -> Result<()> {
     }
     app.refresh();
     app.sync_effects();
-    event_loop.run(None, &mut app, |app| {
+    let ended = event_loop.run(None, &mut app, |app| {
         if app.core.quit {
             std::process::exit(0);
         }
-    })?;
+    });
+    if let Err(e) = ended {
+        // The dock was already running, so falling back to X11 would be wrong: exit cleanly if the
+        // compositor is gone, otherwise fail so that glassdock-launch starts a fresh instance.
+        let gone = app
+            .hypr
+            .as_ref()
+            .is_some_and(|h| h.event_stream().is_err_and(|e| model::compositor_gone(&e)));
+        eprintln!("glassdock: Wayland connection lost: {e}");
+        std::process::exit(if gone { 0 } else { 1 });
+    }
     Ok(())
 }
 
@@ -865,14 +858,86 @@ impl WaylandApp {
         mgr.capture_toplevel(0, handle, &self.qh, data);
     }
 
+    /// Subscribes to Hyprland's event socket (socket2).
+    fn connect_hypr_events(&mut self) -> Result<()> {
+        let Some(h) = self.hypr.as_ref() else {
+            return Ok(());
+        };
+        let stream = h.event_stream()?;
+        self.parser = model::EventParser::new();
+        self.hypr_connected_at = Instant::now();
+        self.loop_handle
+            .insert_source(
+                Generic::new(stream, Interest::READ, Mode::Level),
+                |_, stream, app: &mut WaylandApp| {
+                    let mut buf = [0u8; 8192];
+                    loop {
+                        match unsafe { stream.get_mut() }.read(&mut buf) {
+                            Ok(n) if n > 0 => app.on_hypr_data(&buf[..n]),
+                            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Ok(PostAction::Continue),
+                            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                            Ok(_) | Err(_) => {
+                                app.on_hypr_events_lost();
+                                return Ok(PostAction::Remove);
+                            }
+                        }
+                    }
+                },
+            )
+            .map_err(|e| anyhow!("event source: {e}"))?;
+        Ok(())
+    }
+
+    /// The event stream ended. Hyprland also drops subscribers that fall behind, so this does
+    /// not mean that the session is over: only quit when its socket no longer accepts anyone.
+    fn on_hypr_events_lost(&mut self) {
+        if self.hypr_connected_at.elapsed() < Duration::from_secs(1) {
+            self.schedule_hypr_reconnect();
+        } else {
+            self.reconnect_hypr_events();
+        }
+    }
+
+    fn schedule_hypr_reconnect(&mut self) {
+        let _ = self.loop_handle.insert_source(
+            Timer::from_duration(Duration::from_millis(500)),
+            |_, _, app: &mut WaylandApp| {
+                app.reconnect_hypr_events();
+                TimeoutAction::Drop
+            },
+        );
+    }
+
+    fn reconnect_hypr_events(&mut self) {
+        match self.connect_hypr_events() {
+            Ok(()) => {
+                eprintln!("Hyprland event stream lost; reconnected");
+                // catch up with whatever happened while disconnected
+                self.on_hypr_config_reloaded();
+                self.schedule_refresh();
+            }
+            Err(e) if e.downcast_ref::<std::io::Error>().is_some_and(model::compositor_gone) => {
+                self.core.quit = true;
+            }
+            Err(e) => {
+                eprintln!("Hyprland event stream lost; retrying: {e}");
+                self.schedule_hypr_reconnect();
+            }
+        }
+    }
+
+    fn on_hypr_config_reloaded(&mut self) {
+        let hypr_txt = self.hypr.as_ref().and_then(|h| h.active_border_text());
+        let mut actions = CoreActions::default();
+        self.core.sync_accent(hypr_txt.as_deref(), true, true, &mut actions);
+        self.process_actions(actions);
+        self.sync_effects();
+    }
+
     fn on_hypr_data(&mut self, data: &[u8]) {
         let names = self.parser.push(data);
         if names.iter().any(|n| n == "configreloaded") {
-            let hypr_txt = self.hypr.as_ref().and_then(|h| h.active_border_text());
-            let mut actions = CoreActions::default();
-            self.core.sync_accent(hypr_txt.as_deref(), true, true, &mut actions);
-            self.process_actions(actions);
-            self.sync_effects();
+            self.on_hypr_config_reloaded();
         }
         if names.iter().any(|n| model::EventParser::is_relevant(n)) {
             self.schedule_refresh();

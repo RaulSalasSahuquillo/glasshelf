@@ -4,6 +4,15 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 adheres to [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+- Hyprland: the dock no longer exits when the compositor drops its event connection (it does so to
+  subscribers that fall behind, e.g. under heavy load). It now reconnects and refreshes, and only
+  quits when Hyprland is really gone.
+- Wayland: losing the display connection while running no longer switches the dock to X11; it exits
+  with an error so that `glassdock-launch` restarts it.
+
 ## [1.0.0] - 2026-12-22
 
 ### Added
