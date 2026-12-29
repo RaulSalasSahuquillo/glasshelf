@@ -1032,6 +1032,12 @@ fn connect_timeout(path: &Path) -> io::Result<UnixStream> {
     }
 }
 
+/// Whether a failed connection means that Hyprland has exited (nobody listens on its socket any
+/// more), as opposed to it being too busy to answer right now.
+pub fn compositor_gone(e: &io::Error) -> bool {
+    matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused)
+}
+
 fn is_valid_address(a: &str) -> bool {
     a.strip_prefix("0x")
         .is_some_and(|h| !h.is_empty() && h.len() <= 16 && h.bytes().all(|b| b.is_ascii_hexdigit()))
@@ -2266,6 +2272,17 @@ Exec=x
             }
         }
         assert_eq!(names, vec!["workspace"]);
+        // the listener is dropped with its thread: a leftover socket file means "gone"
+        let t = Instant::now();
+        let gone = loop {
+            match h.event_stream() {
+                Err(e) => break compositor_gone(&e),
+                Ok(_) if t.elapsed() > Duration::from_secs(2) => break false,
+                Ok(_) => std::thread::sleep(Duration::from_millis(20)),
+            }
+        };
+        assert!(gone);
+        assert!(!compositor_gone(&io::Error::from(io::ErrorKind::TimedOut)));
         // hung compositor: connections are accepted (backlog) but never answered
         let _bad = UnixListener::bind(bad_dir.join(".socket.sock")).unwrap();
         let hb = Hypr::with_dir(bad_dir.clone()).unwrap();
